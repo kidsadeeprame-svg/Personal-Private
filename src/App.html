@@ -1545,6 +1545,7 @@ async function planMonthHtml() {
   S.planData = p;
   const toolbar = '<span class="small muted">เริ่ม</span><input type="month" id="pl-start" value="' + start + '">' +
     '<select id="pl-count">' + opts([{ value: 6, label: '6 เดือน' }, { value: 12, label: '12 เดือน' }, { value: 24, label: '24 เดือน' }], count) + '</select>' +
+    '<button class="btn" id="pl-once">+ รายการจ่ายครั้งเดียว</button>' +
     '<button class="btn" id="pl-copy">คัดลอกแผน…</button>' +
     (p.planImportDone ? '' : '<button class="btn" id="pl-import">นำเข้าแผนจาก Expen Life</button>');
   const S_open = S.planOpen = S.planOpen || {};
@@ -1565,13 +1566,16 @@ async function planMonthHtml() {
       const key = r.type + '|' + r.category;
       const open = !!S_open[key];
       const subs = rows.filter(x => x.sub && x.category === r.category);
+      const nSubs = subs.filter(x => !x.general).length;
       out += rowHtml(r, 'pl-cat', '<a class="pl-toggle" data-key="' + esc(key) + '" title="กดเพื่อ' + (open ? 'ซ่อน' : 'ดู/เพิ่ม') + 'รายการย่อย">' + (open ? '▾' : '▸') + ' ' + esc(r.category) +
-        (subs.length ? ' <span class="badge">' + subs.length + '</span>' : '') + '</a>');
+        (nSubs ? ' <span class="badge">' + nSubs + '</span>' : '') + '</a>');
       if (!open) return;
       subs.forEach(x => {
         out += x.loan
           ? rowHtml(x, 'pl-subrow', '<span class="muted">↳ ' + esc(x.label) + '</span>')
+          : x.general ? rowHtml(x, 'pl-subrow', '<span class="muted" title="ยอดปกติของหมวด (ไม่รวมรายการจ่ายครั้งเดียว)">↳ ทั่วไป</span>')
           : rowHtml(x, 'pl-subrow', '<a class="pl-item" data-id="' + esc(x.itemId) + '" title="แก้ไข/ลบรายการย่อย">↳ ' + esc(x.item) + '</a>' +
+            (x.once ? ' <span class="badge warn" title="จ่ายครั้งเดียว">ครั้งเดียว ' + monthLabel(x.once) + '</span>' : '') +
             (x.schedule && x.schedule.length ? ' <span class="badge" title="จ่ายเฉพาะเดือนที่เลือก">' + x.schedule.map(n => TH_MONTHS[n - 1]).join(', ') + '</span>' : '') +
             (x.type === PLAN_SAVING_TYPE && !fundByItem(x.item) ? ' <span class="badge warn" title="กดที่ชื่อเพื่อเลือกกองที่มีอยู่ ปุ่ม &quot;ออม&quot; จะได้เติมยอดลงกองให้">ยังไม่ผูกกอง</span>' : ''));
       });
@@ -1601,6 +1605,7 @@ async function planMonthHtml() {
     bind: () => {
       $('#pl-start').addEventListener('change', e => { S.planStart = e.target.value; refresh(); });
       $('#pl-count').addEventListener('change', e => { S.planCount = +e.target.value; refresh(); });
+      $('#pl-once').addEventListener('click', () => planItemModal({ Type: EXPENSE, Category: '', Once: thisMonth() }));
       $('#pl-copy').addEventListener('click', () => openModal({
         title: 'คัดลอกแผน',
         body: '<div class="form-grid">' + field('จากเดือน', '<input type="month" name="from" value="' + addMonthStr(thisMonth(), -1) + '">') +
@@ -1623,7 +1628,7 @@ async function planMonthHtml() {
       $$('.pl-additem').forEach(a => a.addEventListener('click', () => planItemModal({ Type: a.dataset.type, Category: a.dataset.cat })));
       $$('.pl-item').forEach(a => a.addEventListener('click', () => {
         const r = S.planData.rows.find(x => x.itemId === a.dataset.id);
-        planItemModal({ ID: r.itemId, Type: r.type, Category: r.category, Name: r.item, DefaultAmount: r.defaultAmount, Months: r.schedule || [] });
+        planItemModal({ ID: r.itemId, Type: r.type, Category: r.category, Name: r.item, DefaultAmount: r.defaultAmount, Months: r.schedule || [], Once: r.once || '' });
       }));
       $$('.pl-cell').forEach(inp => {
         inp.addEventListener('focus', () => inp.select());
@@ -1724,25 +1729,33 @@ function planRecalc() {
 
 function planItemModal(it) {
   const isNew = !it.ID;
+  const when = it.Once ? 'once' : (it.Months || []).length ? 'some' : 'all';
   openModal({
-    title: (isNew ? 'เพิ่มรายการย่อย' : 'แก้ไขรายการย่อย') + ' · ' + it.Category,
+    title: it.Category ? (isNew ? 'เพิ่มรายการย่อย' : 'แก้ไขรายการย่อย') + ' · ' + it.Category : 'เพิ่มรายการจ่ายครั้งเดียว',
     body: '<div class="form-grid">' +
+      (it.Category ? '' : field('หมวด', '<select name="Category">' + opts(cats(EXPENSE), '', true) + '</select>', 'full')) +
       (it.Type === PLAN_SAVING_TYPE && activeFunds().length
         ? field('เลือกกองที่มีอยู่', '<select id="pi-fund"><option value="">— พิมพ์ชื่อเอง —</option>' +
           activeFunds().map(fd => '<option' + (fundByItem(it.Name) && fundByItem(it.Name).Name === fd.Name ? ' selected' : '') + '>' + esc(fd.Name) + '</option>').join('') + '</select>', 'full') : '') +
       field('ชื่อรายการย่อย', '<input name="Name" value="' + esc(it.Name || '') + '" placeholder="' + (it.Type === PLAN_SAVING_TYPE ? 'ชื่อกอง' : 'เช่น โทรศัพท์เปรม') + '">', 'full') +
       field('จำนวนเงิน (ค่าตั้งต้น)', '<input type="number" step="0.01" name="DefaultAmount" value="' + esc(isNew ? '' : it.DefaultAmount) + '">', 'full') +
-      '<div class="full"><span class="small">จ่ายเดือนไหน</span><div class="seg" style="margin:6px 0">' +
-        '<label><input type="radio" name="pi-when" value="all"' + ((it.Months || []).length ? '' : ' checked') + '> ทุกเดือน</label>' +
-        '<label><input type="radio" name="pi-when" value="some"' + ((it.Months || []).length ? ' checked' : '') + '> เฉพาะเดือนที่เลือก (ทุกปี)</label></div>' +
-        '<div id="pi-months" class="pi-months' + ((it.Months || []).length ? '' : ' hidden') + '">' +
+      '<div class="full"><span class="small">จ่ายเดือนไหน</span><div class="seg" style="margin:6px 0;display:flex;flex-wrap:wrap">' +
+        '<label><input type="radio" name="pi-when" value="all"' + (when === 'all' ? ' checked' : '') + '> ทุกเดือน</label>' +
+        '<label><input type="radio" name="pi-when" value="some"' + (when === 'some' ? ' checked' : '') + '> บางเดือน (ทุกปี)</label>' +
+        '<label><input type="radio" name="pi-when" value="once"' + (when === 'once' ? ' checked' : '') + '> ครั้งเดียว</label></div>' +
+        '<div id="pi-once"' + (when === 'once' ? '' : ' class="hidden"') + '><input type="month" id="pi-once-m" value="' + (it.Once || thisMonth()) + '"></div>' +
+        '<div id="pi-months" class="pi-months' + (when === 'some' ? '' : ' hidden') + '">' +
         TH_MONTHS.map((n, k) => '<label><input type="checkbox" class="pi-m" value="' + (k + 1) + '"' + ((it.Months || []).indexOf(k + 1) >= 0 ? ' checked' : '') + '> ' + n + '</label>').join('') +
         '</div></div>' +
       '<p class="full muted small" style="margin:0">ค่าตั้งต้นใช้ในเดือนที่เลือก (เดือนอื่นเป็น 0) แก้รายเดือนได้ในตาราง · เดือนในที่นี้คือรอบเดือน' +
         (S.boot.cycleStart > 1 ? ' เช่น มี.ค. = ' + cycleRangeLabel(S.boot.today.slice(0, 4) + '-03') : '') + ' · ยอดของหมวด ' + esc(it.Category) + ' จะเท่ากับผลรวมรายการย่อย</p>' +
       (isNew ? '' : '<div class="full"><button type="button" class="btn danger sm" id="pi-del">ลบรายการย่อยนี้</button></div>') + '</div>',
     onOpen: root => {
-      $$('input[name=pi-when]', root).forEach(r => r.addEventListener('change', () => $('#pi-months', root).classList.toggle('hidden', r.value === 'all' && r.checked)));
+      $$('input[name=pi-when]', root).forEach(r => r.addEventListener('change', () => {
+        const v = $('input[name=pi-when]:checked', root).value;
+        $('#pi-months', root).classList.toggle('hidden', v !== 'some');
+        $('#pi-once', root).classList.toggle('hidden', v !== 'once');
+      }));
       const pf = $('#pi-fund', root);
       if (pf) pf.addEventListener('change', () => { if (pf.value) $('input[name=Name]', root).value = pf.value; });
       const del = $('#pi-del', root);
@@ -1752,10 +1765,15 @@ function planItemModal(it) {
     },
     onSubmit: async form => {
       const f = readForm(form);
-      const some = $('input[name=pi-when]:checked', form).value === 'some';
-      const months = some ? $$('.pi-m', form).filter(c => c.checked).map(c => +c.value) : [];
-      if (some && !months.length) throw new Error('เลือกอย่างน้อย 1 เดือน');
-      await api('savePlanItem', { ID: it.ID, Type: it.Type, Category: it.Category, Name: f.Name, DefaultAmount: num(f.DefaultAmount), Months: months.join(',') });
+      const w = $('input[name=pi-when]:checked', form).value;
+      const months = w === 'some' ? $$('.pi-m', form).filter(c => c.checked).map(c => +c.value) : [];
+      if (w === 'some' && !months.length) throw new Error('เลือกอย่างน้อย 1 เดือน');
+      const once = w === 'once' ? $('#pi-once-m', form).value : '';
+      if (w === 'once' && !once) throw new Error('เลือกเดือนที่จ่าย');
+      const cat = it.Category || f.Category;
+      if (!cat) throw new Error('เลือกหมวด');
+      await api('savePlanItem', { ID: it.ID, Type: it.Type, Category: cat, Name: f.Name, DefaultAmount: num(f.DefaultAmount), Months: once || months.join(',') });
+      it.Category = cat;
       S.boot = await api('bootstrap');
       S.txCache = {};
       S.planOpen[it.Type + '|' + it.Category] = true;
@@ -1786,7 +1804,7 @@ async function planCompareHtml() {
           (x.diff > 0 ? '+' : x.diff < 0 ? '−' : '') + fmt(Math.abs(x.diff)) + '</td><td style="width:180px">' + (x.plan ? barHtml(pc, g[3] ? (pc >= 100 ? 'ok' : 'warn') : (pc > 100 ? 'bad' : pc >= 80 ? 'warn' : 'ok')) + '<span class="small muted">' + fmt(pc, 0) + '%</span>' : (x.unassigned ? '<span class="badge">ไม่ระบุรายการย่อย</span>' : '<span class="badge warn">นอกแผน</span>')) + '</td></tr>';
       };
       return line('&nbsp;&nbsp;' + esc(r.category), r) +
-        (r.items || []).map(i => line('&nbsp;&nbsp;&nbsp;&nbsp;<span class="muted">↳ ' + (i.unassigned ? 'ไม่ระบุ' : esc(i.item)) + '</span>', i, 'pv-item')).join('');
+        (r.items || []).map(i => line('&nbsp;&nbsp;&nbsp;&nbsp;<span class="muted">↳ ' + (i.unassigned ? 'ไม่ระบุ' : i.general ? 'ทั่วไป' : esc(i.item)) + '</span>', i, 'pv-item')).join('');
     }).join('') + '<tr><td><b>รวม' + g[1] + '</b></td><td class="num"><b>' + fmt(tp) + '</b></td><td class="num"><b>' + fmt(ta) + '</b></td><td class="num"><b>' + (ta - tp >= 0 ? '+' : '−') + fmt(Math.abs(ta - tp)) + '</b></td><td></td></tr>';
   });
   const html = '<div class="panel"><p class="muted small" style="margin-top:0">' + (isYear ? 'รวม ' + d.months.length + ' เดือน (' + monthLabel(d.months[0]) + ' – ' + monthLabel(d.months[d.months.length - 1]) + ')' : monthLabel(period)) +

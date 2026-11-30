@@ -139,8 +139,16 @@ function planOverrides_() {
   return o;
 }
 
+/** จ่ายครั้งเดียว: เก็บเป็น "2027-03" ในคอลัมน์ Months */
+function itemOnce_(v) {
+  if (v instanceof Date) return monthStr_(v);
+  const m = String(v == null ? '' : v).match(/(\d{4})-(\d{1,2})/);
+  return m ? m[1] + '-' + ('0' + m[2]).slice(-2) : '';
+}
+
 /** "3,9" -> [3, 9] (เดือน 1-12) · ว่าง = ทุกเดือน */
 function parseItemMonths_(v) {
+  if (itemOnce_(v)) return [];
   const out = [];
   String(v == null ? '' : v).split(/[^0-9]+/).forEach(x => { const n = Number(x); if (n >= 1 && n <= 12 && out.indexOf(n) < 0) out.push(n); });
   return out.sort((a, b) => a - b);
@@ -148,13 +156,14 @@ function parseItemMonths_(v) {
 
 /** ค่าตั้งต้นของรายการย่อยในเดือน m (ถ้ากำหนดเฉพาะเดือน เดือนอื่นเป็น 0) */
 function itemDefault_(i, m) {
+  if (i.Once) return m === i.Once ? i.DefaultAmount : 0;
   return !i.Months.length || i.Months.indexOf(+m.slice(5, 7)) >= 0 ? i.DefaultAmount : 0;
 }
 
 function planItems_() {
   return readTable_('planItems').filter(i => isActive_(i.Active)).map(i => ({
     ID: String(i.ID), Type: i.Type, Category: String(i.Category), Name: String(i.Name),
-    DefaultAmount: num_(i.DefaultAmount), Order: num_(i.Order), Months: parseItemMonths_(i.Months),
+    DefaultAmount: num_(i.DefaultAmount), Order: num_(i.Order), Months: parseItemMonths_(i.Months), Once: itemOnce_(i.Months),
   })).sort((a, b) => a.Order - b.Order || a.Name.localeCompare(b.Name));
 }
 
@@ -200,10 +209,14 @@ function buildPlan_(months) {
   const catRows = (type, cat, defFn) => {
     const subs = items.filter(i => i.Type === type && i.Category === cat);
     if (!subs.length) return [{ type, category: cat, cells: months.map(m => cell(m, type, cat, defFn(m))) }];
-    const subRows = subs.map(i => ({
-      type, category: cat, item: i.Name, itemId: i.ID, sub: true, defaultAmount: i.DefaultAmount, schedule: i.Months,
+    let subRows = subs.map(i => ({
+      type, category: cat, item: i.Name, itemId: i.ID, sub: true, defaultAmount: i.DefaultAmount, schedule: i.Months, once: i.Once,
       cells: months.map(m => cell(m, type, cat, itemDefault_(i, m), i.Name)),
     }));
+    // มีแต่รายการจ่ายครั้งเดียว: เก็บยอดปกติของหมวดไว้เป็นแถว "ทั่วไป" (ใช้ช่องเดิมของหมวด)
+    if (type !== PLAN_SAVING_TYPE && subs.every(i => i.Once)) {
+      subRows = [{ type, category: cat, item: '', sub: true, general: true, cells: months.map(m => cell(m, type, cat, defFn(m))) }].concat(subRows);
+    }
     const parent = {
       type, category: cat, hasItems: true,
       cells: months.map((m, j) => {
@@ -326,7 +339,7 @@ function apiSavePlanItem_(i) {
   const all = readTable_('planItems');
   const dup = all.find(r => r.Type === i.Type && String(r.Category) === i.Category && String(r.Name) === name && String(r.ID) !== String(i.ID || ''));
   if (dup) throw new Error('มีรายการย่อยชื่อนี้ในหมวดนี้แล้ว');
-  const row = { Type: i.Type, Category: i.Category, Name: name, DefaultAmount: num_(i.DefaultAmount), Active: true, Months: parseItemMonths_(i.Months).join(',') };
+  const row = { Type: i.Type, Category: i.Category, Name: name, DefaultAmount: num_(i.DefaultAmount), Active: true, Months: itemOnce_(i.Months) || parseItemMonths_(i.Months).join(',') };
   if (i.ID) {
     const old = all.find(r => String(r.ID) === String(i.ID));
     if (!old) throw new Error('ไม่พบรายการย่อย');
@@ -423,9 +436,9 @@ function apiPlanVsActual_(period) {
   });
   // รายการย่อย: แผนจากแถวย่อยในแผน, จริงจากรายการที่เลือกรายการย่อยไว้
   const items = {};
-  plan.rows.filter(r => r.sub && r.item).forEach(r => {
+  plan.rows.filter(r => r.sub && (r.item || r.general)).forEach(r => {
     const k = key(r.type, r.category) + '|' + normItem_(r.item);
-    items[k] = items[k] || { item: r.item, plan: 0, actual: 0 };
+    items[k] = items[k] || { item: r.item, general: !!r.general, plan: 0, actual: 0 };
     items[k].plan += r.cells.reduce((a, c) => a + c.v, 0);
   });
   months.forEach(m => {
@@ -445,7 +458,9 @@ function apiPlanVsActual_(period) {
     const r = rows[k];
     if (!r.items) return;
     const rest = r.actual - r.items.reduce((a, i) => a + i.actual, 0);
-    if (Math.abs(rest) > 0.005) r.items.push({ item: '', unassigned: true, plan: 0, actual: rest });
+    const gen = r.items.find(i => i.general);
+    if (gen) gen.actual += rest; // รายการที่ไม่ได้เลือกรายการย่อย นับเป็นยอดทั่วไปของหมวด
+    else if (Math.abs(rest) > 0.005) r.items.push({ item: '', unassigned: true, plan: 0, actual: rest });
     r.items = r.items.filter(i => i.plan || i.actual)
       .map(i => Object.assign(i, { plan: round2_(i.plan), actual: round2_(i.actual), diff: round2_(i.actual - i.plan) }));
   });
