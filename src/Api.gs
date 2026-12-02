@@ -1040,7 +1040,35 @@ function apiDashboard_(month) {
     const b = instByCat[i.Category] = instByCat[i.Category] || { plan: 0, paid: 0 };
     b.plan += i.Monthly; b.paid += paid;
   });
-  apiPlanVsActual_(month).rows.filter(r => r.type === EXPENSE).forEach(r => {
+  const pva = apiPlanVsActual_(month);
+  // รายรับรอบนี้: ดอกเบี้ยเงินให้ยืมแยกรายผู้ยืม + หมวดอื่น/รายการย่อย
+  const incomeList = [];
+  pva.rows.filter(r => r.type === INCOME).forEach(r => {
+    if (r.category === INTEREST_CATEGORY) {
+      const li = loanInterestPlan_([month]);
+      const got = {};
+      readTable_('loanPayments').forEach(p => { if (cycleMonth_(p.Date) === month && num_(p.Interest)) got[String(p.LoanID)] = (got[String(p.LoanID)] || 0) + num_(p.Interest); });
+      const names = {};
+      loansComputed_().forEach(l => { names[l.LoanID] = l; });
+      const ids = li.perLoan.map(l => l.id).concat(Object.keys(got).filter(id => !li.perLoan.some(l => l.id === id)));
+      let planSum = 0, gotSum = 0;
+      ids.forEach(id => {
+        const pl = li.perLoan.find(l => l.id === id), l = names[id];
+        const plan = pl ? pl.cells[0] : 0;
+        if (!plan && !got[id]) return;
+        planSum += plan; gotSum += got[id] || 0;
+        incomeList.push({ category: r.category, item: l ? l.Borrower + ' (' + id + ')' : id, plan: round2_(plan), paid: round2_(got[id] || 0), loanId: id, open: !!l && l.status !== LOAN_CLOSED });
+      });
+      const restPlan = round2_(r.plan - planSum), restGot = round2_(r.actual - gotSum);
+      if (restPlan > 0.005 || restGot > 0.005) incomeList.push({ category: r.category, item: 'ดอกเบี้ยอื่นๆ', plan: Math.max(0, restPlan), paid: Math.max(0, restGot), loanInterest: true });
+      return;
+    }
+    const subs = (r.items || []).filter(i => !i.unassigned && (i.plan > 0 || i.actual > 0));
+    if (subs.length) subs.forEach(i => incomeList.push({ category: r.category, item: i.item, plan: i.plan, paid: i.actual }));
+    else if (r.plan > 0 || r.actual > 0) incomeList.push({ category: r.category, item: '', plan: r.plan, paid: r.actual });
+  });
+  incomeList.forEach(c => { c.remaining = round2_(Math.max(0, c.plan - c.paid)); });
+  pva.rows.filter(r => r.type === EXPENSE).forEach(r => {
     const subs = (r.items || []).filter(i => !i.unassigned && i.plan > 0);
     const ib = instByCat[r.category] || { plan: 0, paid: 0 };
     if (subs.length) subs.forEach(i => checklist.push({ category: r.category, item: i.item, plan: i.plan, paid: i.actual }));
@@ -1068,6 +1096,6 @@ function apiDashboard_(month) {
     },
     budgets, expenseByCat, trend, goals,
     loans: { total: round2_(openLoans.reduce((s, l) => s + l.remaining, 0)), list: openLoans },
-    recurringPending, installmentsPending, planNow, planAlerts, refill: refillStatus_(), checklist, savingsPlan: savingsPlan_(month),
+    recurringPending, installmentsPending, planNow, planAlerts, refill: refillStatus_(), checklist, incomeList, savingsPlan: savingsPlan_(month),
   };
 }

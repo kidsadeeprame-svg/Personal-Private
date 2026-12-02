@@ -310,7 +310,7 @@ PAGES.dashboard = async token => {
   html += '<div class="panel" style="margin-bottom:16px"><h2>แผนเดือนนี้ vs จริง<span class="spacer"></span><a class="small" data-go="plan">ดูแผน →</a></h2><div class="grid cards" style="margin:0">' +
     planCmpCard('รายรับ', pn.income, c.income, true) + planCmpCard('รายจ่าย', pn.expense, c.expense, false) +
     planCmpCard('เงินออม', pn.saving - (pn.withdraw || 0), c.saving, true) + planCmpCard('คงเหลือ', pn.remaining, c.remaining, true) + '</div>' +
-    '<h2 style="margin-top:18px">เงินรอบนี้ไปไหนบ้าง<span class="spacer"></span><span class="small muted">กด "จ่าย" / "ออม" เพื่อบันทึกที่ลิงก์กับแผน</span></h2>' +
+    '<h2 style="margin-top:18px">เงินรอบนี้มาจากไหน ไปไหนบ้าง<span class="spacer"></span><span class="small muted">กด "รับ" / "จ่าย" / "ออม" เพื่อบันทึกที่ลิงก์กับแผน</span></h2>' +
     allocationHtml(d, pn, c) + '</div>';
   html += '<div class="grid three" style="margin-bottom:16px">' +
     '<div class="panel"><h2>แนวโน้ม 12 เดือน</h2><div class="chart-box"><canvas id="ch-trend"></canvas></div></div>' +
@@ -337,6 +337,17 @@ PAGES.dashboard = async token => {
     }
     txModal(null, () => { S.txCache = {}; clearApiCache(); refresh(); },
       { Type: EXPENSE, Category: c.category, Item: c.item, Amount: c.remaining || c.plan, Note: c.item || c.category });
+  }));
+  $$('[data-recv]').forEach(b => b.addEventListener('click', async () => {
+    const x = d.incomeList[+b.dataset.recv];
+    if (x.loanId) {
+      const l = (await api('loans')).find(l => l.LoanID === x.loanId);
+      if (!l) return toast('ไม่พบรายการเงินให้ยืม', true);
+      return paymentModal(l, null);
+    }
+    if (x.loanInterest) return go('loans');
+    txModal(null, () => { S.txCache = {}; clearApiCache(); refresh(); },
+      { Type: INCOME, Category: x.category, Item: x.item, Amount: x.remaining || x.plan, Note: x.item || x.category });
   }));
   $$('[data-dsave]').forEach(b => b.addEventListener('click', async () => {
     const i = d.savingsPlan.items[+b.dataset.dsave];
@@ -438,6 +449,10 @@ function allocationHtml(d, pn, c) {
   };
   const sec = (title, cls, amountPlan, amountDone) => '<tr class="pl-sec"><td colspan="6"><b class="' + cls + '">' + title + '</b> <span class="small muted">แผน ' + money(amountPlan) + ' · จริง ' + money(amountDone) + '</span></td></tr>';
   let html = '<div class="table-wrap" style="max-height:none"><table class="data"><thead><tr><th>รายการ</th><th class="num">แผน</th><th class="num">จริง</th><th class="m-hide"></th><th class="num">เหลือ</th><th></th></tr></thead><tbody>';
+  html += sec('รายรับ', 'income', pn.income, c.income);
+  html += (d.incomeList || []).map((x, i) => row(x.item ? esc(x.item) + ' <span class="small muted">' + esc(x.category) + '</span>' : esc(x.category), x.plan, x.paid,
+    x.loanId && !x.open ? '' : '<button class="btn sm' + (x.remaining > 0 ? ' primary' : '') + '" data-recv="' + i + '">รับ</button>', 'ok')).join('') ||
+    '<tr><td colspan="6" class="muted small">ยังไม่มีแผนรายรับ</td></tr>';
   html += sec('รายจ่าย', 'expense', pn.expense, c.expense);
   html += (d.checklist || []).map((x, i) => row(x.item ? esc(x.item) + ' <span class="small muted">' + esc(x.category) + '</span>' : esc(x.category), x.plan, x.paid,
     '<button class="btn sm' + (x.remaining > 0 ? ' primary' : '') + '" data-pay="' + i + '">จ่าย</button>')).join('') ||
@@ -1581,7 +1596,7 @@ async function planMonthHtml() {
       });
       if (r.loanInterest) {
         out += '<tr class="pl-subrow"><td colspan="' + (p.months.length + 2) + '" class="muted small">คำนวณจากเงินให้ยืมที่ยังไม่ปิดยอด (เงินต้นคงเหลือ × % ต่อเดือน) จนกว่าจะปิดยอด · ' +
-          'ตัวเลขจริงมาจากการกด "รับชำระ" ในหน้าเงินให้ยืม · แก้ยอดรวมของเดือนได้ที่แถวหมวด</td></tr>';
+          'ตัวเลขจริงมาจากการกด "รับชำระ" ในหน้าเงินให้ยืม · แก้ยอดรวมของเดือนได้ที่แถวหมวด · <a data-go="loans" style="cursor:pointer">＋ เพิ่มผู้ยืม / รับดอก ที่หน้าเงินให้ยืม →</a></td></tr>';
         return;
       }
       out += '<tr class="pl-subrow"><td colspan="' + (p.months.length + 2) + '"><a class="pl-additem small" data-type="' + esc(r.type) + '" data-cat="' + esc(r.category) + '">＋ เพิ่มรายการย่อยใน ' + esc(r.category) + '</a>' +
@@ -1605,6 +1620,7 @@ async function planMonthHtml() {
     bind: () => {
       $('#pl-start').addEventListener('change', e => { S.planStart = e.target.value; refresh(); });
       $('#pl-count').addEventListener('change', e => { S.planCount = +e.target.value; refresh(); });
+      $$('#main td [data-go]').forEach(x => x.addEventListener('click', () => go(x.dataset.go)));
       $('#pl-once').addEventListener('click', () => planItemModal({ Type: EXPENSE, Category: '', Once: thisMonth() }));
       $('#pl-copy').addEventListener('click', () => openModal({
         title: 'คัดลอกแผน',
