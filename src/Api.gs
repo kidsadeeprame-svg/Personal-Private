@@ -40,6 +40,7 @@ const API_ = {
   saveSnapshots: apiSaveSnapshots_,
   deleteSnapshot: apiDeleteSnapshot_,
   resetInvest: apiResetInvest_,
+  adjustHolding: apiAdjustHolding_,
   withdraw: apiWithdraw_,
   quote: apiQuote_,
   receiveDividend: apiReceiveDividend_,
@@ -75,7 +76,7 @@ const API_ = {
 };
 
 const WRITE_APIS_ = ['saveTransaction', 'deleteTransaction', 'saveRecurring', 'deleteRecurring', 'postRecurring',
-  'saveContribution', 'deleteContributionBatch', 'saveSnapshots', 'deleteSnapshot', 'resetInvest', 'withdraw', 'receiveDividend', 'saveLoan', 'deleteLoan',
+  'saveContribution', 'deleteContributionBatch', 'saveSnapshots', 'deleteSnapshot', 'resetInvest', 'adjustHolding', 'withdraw', 'receiveDividend', 'saveLoan', 'deleteLoan',
   'savePayment', 'deletePayment', 'saveTax', 'saveVisit', 'deleteVisit', 'saveTable',
   'savePlanCell', 'resetPlanMonth', 'copyPlanMonth', 'saveInstallment', 'deleteInstallment', 'postInstallments',
   'savePlanItem', 'deletePlanItem'];
@@ -205,7 +206,7 @@ function aggregateByMonth_() {
   });
   readTable_('contributions').forEach(c => {
     const m = cycleMonth_(c.Date);
-    if (!m || String(c.Source) === 'opening' || String(c.Source) === 'transfer') return; // ยอดตั้งต้น/ย้ายระหว่างกอง ไม่ใช่เงินออมใหม่
+    if (!m || String(c.Source) === 'opening' || String(c.Source) === 'transfer' || String(c.Source) === 'adjust') return; // ยอดตั้งต้น/ย้ายระหว่างกอง ไม่ใช่เงินออมใหม่
     const a = get(m), cash = contribCash_(c);
     a.saving += cash;                       // เงินออมสุทธิ = ลงเงิน − ดึงออก
     if (cash >= 0) a.deposit += cash; else a.withdraw += -cash;
@@ -339,6 +340,55 @@ function refillStatus_() {
   return Object.keys(by).map(k => by[k]).filter(s => s.owed > 0.005).map(s => Object.assign(s, { owed: round2_(s.owed) }));
 }
 
+/**
+ * ต้นทุน USD ของหุ้นต่างประเทศ (ต้นทุนเฉลี่ยแบบเดียวกับแอปโบรก)
+ * ซื้อ: ใช้ CostUSD ถ้ามี ไม่งั้นแปลงจากบาทด้วยเรทของรายการ · ขาย: ต้นทุนลดตามสัดส่วนหุ้นที่ขาย
+ */
+function usdCostBasis_(cs, rateNow) {
+  const key = c => fmtDate_(c.Date) + (c.CreatedAt instanceof Date ? c.CreatedAt.getTime() : 0);
+  let units = 0, cost = 0;
+  cs.slice().sort((a, b) => key(a).localeCompare(key(b))).forEach(c => {
+    const u = num_(c.Units), hasCost = c.CostUSD !== '' && c.CostUSD !== null && c.CostUSD !== undefined;
+    if (String(c.Source) === 'adjust') { units += u; cost += num_(c.CostUSD); return; }
+    if (u < 0) { cost = units > 0 ? cost * Math.max(0, units + u) / units : 0; units += u; return; }
+    const r = num_(c.Rate) > 1 ? num_(c.Rate) : rateNow;
+    cost += hasCost ? num_(c.CostUSD) : num_(c.AmountTHB) / r;
+    units += u;
+  });
+  return Math.max(0, cost);
+}
+
+/**
+ * ปรับยอดหุ้น/กองให้ตรงกับแอปโบรก: {fund, date, units, costUSD?, costTHB?, rate?}
+ * บันทึกเป็นรายการ "ปรับยอด" (ไม่นับเป็นเงินออม) เฉพาะส่วนต่าง
+ */
+function apiAdjustHolding_(b) {
+  const f = readTable_('funds').find(x => String(x.Name) === String(b.fund));
+  if (!f) throw new Error('ไม่พบกอง ' + b.fund);
+  if (!isUnitKind_(fundKind_(f))) throw new Error('ปรับยอดได้เฉพาะหุ้น/กองทุนรวม');
+  const v = fundsValuation_().find(x => x.Name === String(f.Name));
+  const has = x => x !== '' && x !== null && x !== undefined;
+  const units = has(b.units) ? num_(b.units) : v.units;
+  if (units < 0) throw new Error('จำนวนหุ้นติดลบไม่ได้');
+  const rate = num_(b.rate) || usdRate_();
+  const usd = v.priceCurrency === 'USD';
+  let costUSD = '', costTHB = v.cost;
+  if (usd && has(b.costUSD)) {
+    costUSD = round2_(num_(b.costUSD) - num_(v.costUSD));
+    costTHB = round2_(num_(b.costUSD) * rate);
+  } else if (has(b.costTHB)) {
+    costTHB = num_(b.costTHB);
+  }
+  const dUnits = Math.round((units - v.units) * 1e6) / 1e6, dTHB = round2_(costTHB - v.cost);
+  if (!dUnits && !dTHB && !num_(costUSD)) return 0;
+  appendRows_('contributions', [{
+    ID: newId_('C'), BatchID: newId_('A'), Date: toDate_(b.date || new Date()), Fund: String(f.Name), Currency: 'THB',
+    AmountFX: dTHB, Rate: usd ? rate : 1, AmountTHB: dTHB, Account: '', Note: b.note || 'ปรับยอดให้ตรงกับแอปโบรก',
+    Source: 'adjust', Units: dUnits || '', Cash: 0, CostUSD: costUSD, CreatedAt: new Date(),
+  }]);
+  return 1;
+}
+
 /** กองที่คิดมูลค่าแบบ จำนวนหน่วย × ราคา */
 function isUnitKind_(kind) {
   return kind === KIND_FUND || kind === KIND_STOCK;
@@ -400,10 +450,14 @@ function fundsValuation_() {
       const live = q ? round2_(q.price * (q.currency === 'USD' ? rate : 1)) : 0;
       const nav = live || num_(f.NAV);
       const value = nav > 0 ? units * nav : cost;
+      const usdPx = q && q.currency === 'USD' ? q.price : 0;
+      const costUSD = usdPx ? usdCostBasis_(cs, rate) : 0;
+      const valueUSD = usdPx ? round2_(units * usdPx) : 0;
       return {
         Name: name, Currency: 'THB', Goal: f.Goal, Active: isActive_(f.Active), Kind: kind,
         ticker: ticker, livePrice: !!live, priceCurrency: q ? q.currency : '', priceFX: q ? q.price : '',
-        units: Math.round(units * 10000) / 10000, nav: nav, navDate: live ? fmtDate_(new Date()) : fmtDate_(f.NavDate),
+        costUSD: usdPx ? round2_(costUSD) : '', valueUSD: usdPx ? valueUSD : '', gainUSD: usdPx ? round2_(valueUSD - costUSD) : '',
+        units: Math.round(units * 1e6) / 1e6, nav: nav, navDate: live ? fmtDate_(new Date()) : fmtDate_(f.NavDate),
         cost: round2_(cost), valueFX: round2_(value), valueTHB: round2_(value),
         gain: round2_(value - cost), lastSnapshot: fmtDate_(f.NavDate).slice(0, 7),
       };
@@ -462,7 +516,7 @@ function savingsPlan_(month) {
   readTable_('contributions').forEach(c => {
     if (cycleMonth_(c.Date) !== month) return;
     const src = String(c.Source);
-    if (src === 'opening' || src === 'transfer') return;
+    if (src === 'opening' || src === 'transfer' || src === 'adjust') return;
     const cash = contribCash_(c);
     if (cash > 0) { done[String(c.Fund)] = (done[String(c.Fund)] || 0) + cash; doneTotal += cash; } else withdrawn += -cash;
   });
@@ -491,7 +545,7 @@ function apiInvest_() {
       ID: String(c.ID), BatchID: String(c.BatchID), Date: fmtDate_(c.Date), Fund: String(c.Fund), Currency: c.Currency,
       AmountFX: num_(c.AmountFX), Rate: num_(c.Rate), AmountTHB: num_(c.AmountTHB), Account: String(c.Account || ''),
       Note: String(c.Note || ''), Source: String(c.Source || ''), Units: num_(c.Units),
-      Cash: contribCash_(c), Refill: isTrue_(c.Refill),
+      Cash: contribCash_(c), Refill: isTrue_(c.Refill), CostUSD: c.CostUSD === '' ? '' : num_(c.CostUSD),
     })).sort((a, b) => b.Date.localeCompare(a.Date)),
     refill: refillStatus_(),
     dividends: dividendSummary_(),
@@ -550,6 +604,7 @@ function apiSaveContribution_(b) {
       ID: newId_('C'), BatchID: batch, Date: date, Fund: l.fund, Currency: cur,
       AmountFX: cur === 'USD' ? (fx || cents_(thb / rate)) : thb, Rate: rate, AmountTHB: thb,
       Account: b.account || '', Note: [b.note || '', usdNote].filter(String).join(' '), Source: b.sourceFund ? 'transfer' : 'manual', Units: units, CreatedAt: createdAt,
+      CostUSD: usdNote ? cents_(num_(l.amountFX)) : (num_(l.costUSD) || ''),
     };
   });
   if (b.sourceFund) rows.push(transferOut_(b.sourceFund, rows.reduce((s, r) => s + num_(r.AmountTHB), 0), batch, date, b.note, createdAt, lines.map(l => l.fund), b.sourceNav, num_(b.sourceFX), num_(b.sourceRate)));
@@ -612,7 +667,7 @@ function apiReceiveDividend_(d) {
     Currency: divUsd ? 'USD' : '', AmountFX: divUsd ? num_(d.amountUSD) : '', Rate: divUsd ? rate : '',
   });
   if (d.mode === 'reinvest') {
-    apiSaveContribution_({ date: d.date, account: d.account || '', note: 'ปันผลซื้อเพิ่ม ' + f.Name, lines: [{ fund: String(f.Name), amountTHB: thb, nav: num_(d.price) }] });
+    apiSaveContribution_({ date: d.date, account: d.account || '', note: 'ปันผลซื้อเพิ่ม ' + f.Name, lines: [{ fund: String(f.Name), amountTHB: thb, nav: num_(d.price), costUSD: foreign ? num_(d.amountUSD) : '' }] });
   } else if (d.mode === 'cash') {
     if (!d.cashFund) throw new Error('กรุณาเลือกกองที่เก็บเงินปันผล');
     apiSaveContribution_({ date: d.date, account: d.account || '', note: 'ปันผล ' + f.Name, lines: [{ fund: d.cashFund, amountTHB: thb, amountFX: num_(d.amountUSD), rate: rate }] });

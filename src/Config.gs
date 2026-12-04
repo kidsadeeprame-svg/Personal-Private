@@ -14,7 +14,7 @@ const SPREADSHEET_ID = '';
 const TZ = 'Asia/Bangkok';
 
 // เพิ่มเลขนี้เมื่อเปลี่ยนโครงสร้างแท็บ เพื่อให้หัวคอลัมน์ถูกอัปเดตอัตโนมัติ
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 
 const INCOME = 'รายรับ';
 const EXPENSE = 'รายจ่าย';
@@ -56,7 +56,7 @@ const SHEETS = {
   tx:            { name: 'App_Transactions',  headers: ['ID', 'Date', 'Type', 'Category', 'Amount', 'Account', 'Note', 'ReceiptUrl', 'Source', 'CreatedAt', 'Item', 'Currency', 'AmountFX', 'Rate'] },
   recurring:     { name: 'App_Recurring',     headers: ['ID', 'Name', 'Type', 'Category', 'Amount', 'Account', 'DayOfMonth', 'Active', 'LastPostedMonth', 'Item'], text: ['LastPostedMonth'] },
   funds:         { name: 'App_Funds',         headers: ['Name', 'Currency', 'Goal', 'Active', 'Kind', 'NAV', 'NavDate', 'Ticker'] },
-  contributions: { name: 'App_Contributions', headers: ['ID', 'BatchID', 'Date', 'Fund', 'Currency', 'AmountFX', 'Rate', 'AmountTHB', 'Account', 'Note', 'Source', 'Units', 'Cash', 'Refill', 'CreatedAt'] },
+  contributions: { name: 'App_Contributions', headers: ['ID', 'BatchID', 'Date', 'Fund', 'Currency', 'AmountFX', 'Rate', 'AmountTHB', 'Account', 'Note', 'Source', 'Units', 'Cash', 'Refill', 'CreatedAt', 'CostUSD'] },
   snapshots:     { name: 'App_FundSnapshots', headers: ['ID', 'Month', 'Fund', 'Currency', 'ValueFX', 'Rate', 'ValueTHB', 'SavedAt'], text: ['Month'] },
   loans:         { name: 'App_Loans',         headers: ['LoanID', 'Borrower', 'Date', 'Principal', 'SourceAccount', 'InterestType', 'InterestRate', 'InterestNote', 'DueDate', 'PayAccountNo', 'Bank', 'Note', 'Closed'], text: ['PayAccountNo'] },
   loanPayments:  { name: 'App_LoanPayments',  headers: ['ID', 'LoanID', 'Date', 'Total', 'Interest', 'Principal', 'Note'] },
