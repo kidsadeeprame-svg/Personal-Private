@@ -952,7 +952,8 @@ function adjustModal(f) {
       field('วันที่', '<input type="date" name="date" value="' + today() + '">') +
       field('จำนวน' + unitWord(f.Kind) + 'ที่มีจริง', '<input type="number" step="0.000001" name="units" value="' + f.units + '">') +
       (usd
-        ? field('กำไร/ขาดทุน (USD) ตามแอป', '<input type="number" step="0.01" name="pl" placeholder="เช่น -63.69">') +
+        ? field('ราคาต้นทุน (USD) ต่อหุ้น ตามแอป', '<input type="number" step="0.0001" name="avg" placeholder="เช่น 683.4318">') +
+          field('หรือ ผลตอบแทนรวม (USD) ตามแอป', '<input type="number" step="0.01" name="pl" placeholder="เช่น -0.36">') +
           field('ต้นทุนรวม (USD)', '<input type="number" step="0.01" name="costUSD" value="' + f.costUSD + '">') +
           field('อัตราแลกเปลี่ยน (คิดต้นทุนเป็นบาท)', '<input type="number" step="0.0001" name="rate" value="' + (S.usdRate || '') + '">')
         : field('ต้นทุนรวม (บาท)', '<input type="number" step="0.01" name="costTHB" value="' + f.cost + '">')) +
@@ -963,11 +964,14 @@ function adjustModal(f) {
         if (usd) {
           const val = u * f.priceFX, c = num($('input[name=costUSD]', root).value), g = val - c;
           $('#adj-info', root).innerHTML = 'มูลค่าตอนนี้ $' + fmt(val, 2) + ' (ราคา $' + fmt(f.priceFX, 2) + ') · กำไร/ขาดทุน <b class="' + (g >= 0 ? 'income' : 'expense') + '">' +
-            (g >= 0 ? '+' : '−') + '$' + fmt(Math.abs(g), 2) + (c ? ' (' + fmt(g / c * 100, 2) + '%)' : '') + '</b><br>ดูจากแอปโบรก: ใส่จำนวนหุ้น แล้วใส่กำไร/ขาดทุน USD ระบบคำนวณต้นทุนให้ (หรือใส่ต้นทุนรวมเอง)';
+            (g >= 0 ? '+' : '−') + '$' + fmt(Math.abs(g), 2) + (c ? ' (' + fmt(g / c * 100, 2) + '%)' : '') + '</b><br>ดูจากหน้าหุ้นในแอปโบรก: ใส่จำนวนหุ้น + "ราคาต้นทุน (USD)" ต่อหุ้น (หรือ "ผลตอบแทนรวม") ระบบคำนวณต้นทุนรวมให้';
         } else {
           $('#adj-info', root).textContent = 'มูลค่าตอนนี้ ' + money(u * f.nav);
         }
       };
+      const avg = $('input[name=avg]', root);
+      const fromAvg = () => { if (avg && avg.value !== '') $('input[name=costUSD]', root).value = Math.round(num($('input[name=units]', root).value) * num(avg.value) * 100) / 100; };
+      if (avg) { avg.addEventListener('input', fromAvg); $('input[name=units]', root).addEventListener('input', fromAvg); }
       const pl = $('input[name=pl]', root);
       if (pl) pl.addEventListener('input', () => {
         if (pl.value === '') return;
