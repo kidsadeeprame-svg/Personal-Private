@@ -502,7 +502,7 @@ function apiInvest_() {
 function apiSaveContribution_(b) {
   const funds = {};
   readTable_('funds').forEach(f => { funds[String(f.Name)] = f; });
-  const lines = (b.lines || []).filter(l => l.fund && num_(l.amountTHB));
+  const lines = (b.lines || []).filter(l => l.fund && (num_(l.amountTHB) || num_(l.amountFX)));
   if (!lines.length) throw new Error('กรุณาใส่จำนวนเงินอย่างน้อย 1 กอง');
   const batch = b.BatchID || newId_('B');
   let createdAt = new Date();
@@ -520,9 +520,11 @@ function apiSaveContribution_(b) {
     if (!f) throw new Error('ไม่พบกอง ' + l.fund);
     const kind = fundKind_(f);
     const cur = kind === KIND_USD ? 'USD' : 'THB';
-    const thb = num_(l.amountTHB);
     const rate = cur === 'USD' ? num_(l.rate) : 1;
     if (cur === 'USD' && !rate) throw new Error('กรุณาใส่อัตราแลกเปลี่ยนของ ' + l.fund);
+    // กอง USD เก็บยอดเป็น USD ตรงตามที่ใส่ (บาทใช้แค่เป็นต้นทุน)
+    const fx = cur === 'USD' && num_(l.amountFX) ? cents_(num_(l.amountFX)) : 0;
+    const thb = fx ? round2_(fx * rate) : num_(l.amountTHB);
     let units = '';
     if (isUnitKind_(kind)) {
       const nav = num_(l.nav) || num_(f.NAV);
@@ -532,24 +534,36 @@ function apiSaveContribution_(b) {
     }
     return {
       ID: newId_('C'), BatchID: batch, Date: date, Fund: l.fund, Currency: cur,
-      AmountFX: cur === 'USD' ? round2_(thb / rate) : thb, Rate: rate, AmountTHB: thb,
+      AmountFX: cur === 'USD' ? (fx || cents_(thb / rate)) : thb, Rate: rate, AmountTHB: thb,
       Account: b.account || '', Note: b.note || '', Source: b.sourceFund ? 'transfer' : 'manual', Units: units, CreatedAt: createdAt,
     };
   });
-  if (b.sourceFund) rows.push(transferOut_(b.sourceFund, rows.reduce((s, r) => s + num_(r.AmountTHB), 0), batch, date, b.note, createdAt, lines.map(l => l.fund), b.sourceNav));
+  if (b.sourceFund) rows.push(transferOut_(b.sourceFund, rows.reduce((s, r) => s + num_(r.AmountTHB), 0), batch, date, b.note, createdAt, lines.map(l => l.fund), b.sourceNav, num_(b.sourceFX), num_(b.sourceRate)));
   appendRows_('contributions', rows);
   navUpdates.forEach(u => updateById_('funds', 'Name', u.name, { NAV: u.nav, NavDate: date }));
   return rows.length;
 }
 
 /** ดึงเงินออกจากกองต้นทางเพื่อย้ายไปกองอื่น (ไม่นับเป็นการดึงเงินมาใช้ และไม่นับเป็นเงินออมใหม่) */
-function transferOut_(srcName, thb, batch, date, note, createdAt, destNames, navOverride) {
+function cents_(v) { return Math.round(v * 100) / 100; }
+
+function transferOut_(srcName, thb, batch, date, note, createdAt, destNames, navOverride, srcFX, srcRate) {
   if (destNames.indexOf(srcName) >= 0) throw new Error('กองต้นทางกับกองที่ลงเงินต้องไม่ใช่กองเดียวกัน');
   const f = readTable_('funds').find(x => String(x.Name) === String(srcName));
   if (!f) throw new Error('ไม่พบกอง ' + srcName);
   const v = fundsValuation_().find(x => x.Name === String(f.Name));
-  if (!v || thb > v.valueTHB + 0.005) throw new Error('ยอดใน ' + srcName + ' ไม่พอ (มี ' + (v ? v.valueTHB.toLocaleString() : 0) + ' บาท)');
   const kind = fundKind_(f);
+  if (kind === KIND_USD && srcFX) {
+    // ตัดจากกอง USD เป็น USD ตรงๆ
+    if (!v || srcFX > v.valueFX + 0.005) throw new Error('ยอดใน ' + srcName + ' ไม่พอ (มี $' + (v ? v.valueFX : 0) + ')');
+    const r = srcRate || usdRate_();
+    const costOutFX = round2_(v.cost * (v.valueFX ? srcFX / v.valueFX : 1));
+    return {
+      ID: newId_('C'), BatchID: batch, Date: date, Fund: String(f.Name), Currency: 'USD', AmountFX: -cents_(srcFX), Rate: r,
+      AmountTHB: -costOutFX, Account: '', Note: note || ('ย้ายไป ' + destNames.join(', ')), Source: 'transfer', Units: '', Cash: -round2_(srcFX * r), CreatedAt: createdAt,
+    };
+  }
+  if (!v || thb > v.valueTHB + 0.005) throw new Error('ยอดใน ' + srcName + ' ไม่พอ (มี ' + (v ? v.valueTHB.toLocaleString() : 0) + ' บาท)');
   const costOut = round2_(v.cost * (v.valueTHB ? thb / v.valueTHB : 1));
   let amountFX = -thb, units = '', rate = 1, cur = 'THB';
   if (kind === KIND_USD) { cur = 'USD'; rate = usdRate_(); amountFX = -round2_(thb / rate); }
@@ -585,7 +599,7 @@ function apiReceiveDividend_(d) {
     apiSaveContribution_({ date: d.date, account: d.account || '', note: 'ปันผลซื้อเพิ่ม ' + f.Name, lines: [{ fund: String(f.Name), amountTHB: thb, nav: num_(d.price) }] });
   } else if (d.mode === 'cash') {
     if (!d.cashFund) throw new Error('กรุณาเลือกกองที่เก็บเงินปันผล');
-    apiSaveContribution_({ date: d.date, account: d.account || '', note: 'ปันผล ' + f.Name, lines: [{ fund: d.cashFund, amountTHB: thb, rate: rate }] });
+    apiSaveContribution_({ date: d.date, account: d.account || '', note: 'ปันผล ' + f.Name, lines: [{ fund: d.cashFund, amountTHB: thb, amountFX: num_(d.amountUSD), rate: rate }] });
   }
   return { amountTHB: thb, category: category };
 }
@@ -719,18 +733,20 @@ function apiResetInvest_(rows) {
 function apiWithdraw_(w) {
   const f = readTable_('funds').find(x => String(x.Name) === String(w.fund));
   if (!f) throw new Error('ไม่พบกอง ' + w.fund);
-  const thb = num_(w.amountTHB);
-  if (thb <= 0) throw new Error('กรุณาใส่จำนวนเงินที่ดึง');
-  const v = fundsValuation_().find(x => x.Name === String(f.Name));
-  if (v && thb > v.valueTHB + 0.005) throw new Error('ดึงได้ไม่เกินยอดในกอง (' + v.valueTHB.toLocaleString() + ' บาท)');
   const kind = fundKind_(f);
-  const ratioOfValue = v && v.valueTHB ? thb / v.valueTHB : 1;
+  const usdIn = kind === KIND_USD ? cents_(num_(w.amountUSD)) : 0;
+  const v = fundsValuation_().find(x => x.Name === String(f.Name));
+  if (usdIn && v && usdIn > v.valueFX + 0.005) throw new Error('ดึงได้ไม่เกินยอดในกอง ($' + v.valueFX + ')');
+  const thb = usdIn ? round2_(usdIn * (num_(w.rate) || usdRate_())) : num_(w.amountTHB);
+  if (thb <= 0) throw new Error('กรุณาใส่จำนวนเงินที่ดึง');
+  if (!usdIn && v && thb > v.valueTHB + 0.005) throw new Error('ดึงได้ไม่เกินยอดในกอง (' + v.valueTHB.toLocaleString() + ' บาท)');
+  const ratioOfValue = usdIn ? (v && v.valueFX ? usdIn / v.valueFX : 1) : (v && v.valueTHB ? thb / v.valueTHB : 1);
   const costOut = v ? round2_(v.cost * ratioOfValue) : thb;
   let amountFX = -thb, units = '', rate = 1, cur = 'THB';
   if (kind === KIND_USD) {
     cur = 'USD';
     rate = num_(w.rate) || usdRate_();
-    amountFX = -round2_(thb / rate);
+    amountFX = -(usdIn || cents_(thb / rate));
   } else if (isUnitKind_(kind)) {
     const nav = num_(w.nav) || (v && v.nav) || num_(f.NAV);
     if (!nav) throw new Error('กรุณาใส่ราคา/NAV ที่ขาย');
