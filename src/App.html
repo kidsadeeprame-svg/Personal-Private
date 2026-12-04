@@ -523,8 +523,11 @@ function txModal(t, after, prefill) {
       '<label><input type="radio" name="Type" value="' + EXPENSE + '"' + (t.Type === EXPENSE ? ' checked' : '') + '>รายจ่าย</label>' +
       '<label><input type="radio" name="Type" value="' + INCOME + '"' + (t.Type === INCOME ? ' checked' : '') + '>รายรับ</label></div></div>' +
       field('วันที่', '<input type="date" name="Date" required value="' + esc(t.Date) + '">') +
-      field('จำนวนเงิน (บาท)', '<input type="number" step="0.01" name="Amount" required value="' + esc(t.Amount) + '" inputmode="decimal">') +
+      field('<span id="tx-amt-label">จำนวนเงิน (บาท)</span>', '<div style="display:flex;gap:6px"><select name="Currency" style="width:84px"><option value="THB">฿ THB</option><option value="USD"' + (t.Currency === 'USD' ? ' selected' : '') + '>$ USD</option></select>' +
+        '<input type="number" step="0.01" name="Amount" required value="' + esc(t.Currency === 'USD' && t.AmountFX !== '' && t.AmountFX != null ? t.AmountFX : t.Amount) + '" inputmode="decimal" style="flex:1;min-width:0"></div>') +
       field('หมวด', '<select name="Category" required>' + catOpts(t.Type) + '</select>') +
+      field('อัตราแลกเปลี่ยน (ใช้ประมาณเป็นบาท)', '<input type="number" step="0.0001" name="Rate" value="' + esc(t.Rate || S.usdRate || S.boot.usdRate || '') + '">', 'tx-usd') +
+      '<div class="tx-usd small muted" id="tx-usd-info" style="align-self:end"></div>' +
       itemFieldHtml(t.Type, t.Category, t.Item) +
       field('บัญชี', '<select name="Account">' + opts(accounts(t.Account), t.Account, true) + '</select>') +
       field('รายละเอียด', '<input name="Note" value="' + esc(t.Note) + '" placeholder="เช่น ค่าขนมสัปดาห์นี้">', 'full') +
@@ -536,6 +539,17 @@ function txModal(t, after, prefill) {
         $('select[name=Category]', root).innerHTML = catOpts(readForm(root).Type);
       }));
       bindItemField(root);
+      const cur = $('select[name=Currency]', root);
+      const syncCur = () => {
+        const usd = cur.value === 'USD';
+        $$('.tx-usd', root).forEach(x => x.classList.toggle('hidden', !usd));
+        $('#tx-amt-label', root).textContent = usd ? 'จำนวนเงิน (USD)' : 'จำนวนเงิน (บาท)';
+        const f = readForm(root);
+        $('#tx-usd-info', root).textContent = usd && num(f.Amount) ? '≈ ' + money(num(f.Amount) * num(f.Rate)) + ' · รายได้ USD ไม่นับภาษีจนกว่าจะนำกลับเป็นบาท' : '';
+      };
+      cur.addEventListener('change', syncCur); root.addEventListener('input', syncCur);
+      $('select[name=Category]', root).addEventListener('change', e => { if (/ต่างประเทศ/.test(e.target.value) && cur.value !== 'USD') { cur.value = 'USD'; syncCur(); } });
+      syncCur();
       $('input[name=Amount]', root).focus();
     },
     noFocus: true,
@@ -548,7 +562,10 @@ function txModal(t, after, prefill) {
       const uploaded = await uploadIfAny($('input[name=file]', form), 'receipt');
       if (uploaded) url = uploaded;
       const item = await itemValue(form, f.Type, f.Category, num(f.Amount));
-      await api('saveTransaction', { ID: t.ID, Date: f.Date, Type: f.Type, Category: f.Category, Amount: num(f.Amount), Account: f.Account, Note: f.Note, ReceiptUrl: url, Item: item });
+      const usd = f.Currency === 'USD';
+      if (usd && !num(f.Rate)) throw new Error('กรุณาใส่อัตราแลกเปลี่ยน');
+      await api('saveTransaction', { ID: t.ID, Date: f.Date, Type: f.Type, Category: f.Category, Amount: usd ? Math.round(num(f.Amount) * num(f.Rate) * 100) / 100 : num(f.Amount),
+        Currency: usd ? 'USD' : '', AmountFX: usd ? num(f.Amount) : '', Rate: usd ? num(f.Rate) : '', Account: f.Account, Note: f.Note, ReceiptUrl: url, Item: item });
       delete S.txCache[f.Date.slice(0, 4)];
       if (t.Date) delete S.txCache[t.Date.slice(0, 4)];
       toast('บันทึกแล้ว');
@@ -601,7 +618,7 @@ async function txListHtml(token) {
     '<div class="table-wrap"><table class="data"><thead><tr><th>วันที่</th><th>หมวด</th><th>รายละเอียด</th><th>บัญชี</th><th class="num">จำนวน</th><th></th></tr></thead><tbody>' +
     (shown.length ? shown.map(t => '<tr><td>' + dateLabel(t.Date) + '</td><td>' + catLabel(t) + '</td><td>' + esc(t.Note) +
       (t.Source.indexOf('import') === 0 ? ' <span class="badge">นำเข้า</span>' : t.Source.indexOf('recurring') === 0 ? ' <span class="badge info">ประจำ</span>' : '') +
-      '</td><td>' + esc(t.Account) + '</td><td class="num ' + (t.Type === INCOME ? 'income' : 'expense') + '">' + (t.Type === INCOME ? '+' : '−') + fmt(t.Amount) + '</td><td style="white-space:nowrap">' +
+      '</td><td>' + esc(t.Account) + '</td><td class="num ' + (t.Type === INCOME ? 'income' : 'expense') + '">' + (t.Type === INCOME ? '+' : '−') + (t.Currency === 'USD' ? '$' + fmt(t.AmountFX, 2) + '<div class="small muted">≈ ' + fmt(t.Amount) + '</div>' : fmt(t.Amount)) + '</td><td style="white-space:nowrap">' +
       (t.ReceiptUrl ? '<a class="icon-btn" href="' + esc(t.ReceiptUrl) + '" target="_blank" title="ใบเสร็จ">📎</a>' : '') +
       '<button class="icon-btn" data-edit="' + esc(t.ID) + '" title="แก้ไข">✏️</button><button class="icon-btn" data-del="' + esc(t.ID) + '" title="ลบ">🗑</button></td></tr>').join('')
       : '<tr><td colspan="6" class="empty">ไม่มีรายการ</td></tr>') +
@@ -1264,7 +1281,7 @@ const TAX_DED = [
 
 function calcTax(row, autoIncome, brackets) {
   const v = k => (isBlank(row[k]) ? null : num(row[k]));
-  const income = v('IncomeOverride') !== null ? v('IncomeOverride') : autoIncome;
+  const income = (v('IncomeOverride') !== null ? v('IncomeOverride') : autoIncome) + (v('ForeignRemitted') || 0);
   const dedExpense = v('Ded_Expense') !== null ? v('Ded_Expense') : Math.min(income * 0.5, 100000);
   const deds = TAX_DED.map(d => ({ key: d[0], label: d[1], value: d[0] === 'Ded_Expense' ? dedExpense : (v(d[0]) || 0) }));
   const totalDed = deds.reduce((s, d) => s + d.value, 0);
@@ -1296,6 +1313,9 @@ PAGES.tax = async token => {
   html += '<div class="grid two"><form class="panel" id="tax-form"><h2>ข้อมูลปี ' + year + (r.saved ? '' : ' <span class="badge warn">ยังไม่ได้บันทึก</span>') + '</h2><div class="form-grid">' +
     field('รายได้ทั้งปี (เว้นว่าง = ดึงจากรายการรายรับ ' + money(d.autoIncome) + ')', inp('IncomeOverride', fmt(d.autoIncome, 2)) +
       (Object.keys(d.excluded || {}).length ? '<span class="small muted">ไม่รวม (หมวดที่ตั้ง "ไม่นับภาษี"): ' + Object.keys(d.excluded).map(k => esc(k) + ' ' + money(d.excluded[k])).join(', ') + '</span>' : ''), 'full') +
+    field('เงินได้ต่างประเทศที่นำกลับเข้าไทยปีนี้ (ส่วนที่เป็นปันผล/กำไร ต้องเสียภาษี)', inp('ForeignRemitted') +
+      '<span class="small muted">' + (d.remitted && d.remitted.thb ? 'ปีนี้เปลี่ยนเงินจากกอง USD กลับเป็นบาท $' + fmt(d.remitted.usd, 2) + ' ≈ ' + money(d.remitted.thb) + ' · ใส่เฉพาะส่วนที่เป็นเงินปันผล/กำไร (ไม่รวมเงินต้นที่โอนออกไป)'
+        : 'ปีนี้ยังไม่มีการเปลี่ยนเงินจากกอง USD กลับเป็นบาท') + '</span>', 'full') +
     field('ภาษีหัก ณ ที่จ่ายแล้ว', inp('Withheld'), 'full') +
     TAX_DED.map(x => field(x[1], inp(x[0], x[0] === 'Ded_Expense' ? 'อัตโนมัติ' : '0'))).join('') +
     field('ภาษีที่ต้องจ่าย (เว้นว่าง = ตามที่คำนวณ)', inp('TaxOverride', 'อัตโนมัติ'), 'full') +

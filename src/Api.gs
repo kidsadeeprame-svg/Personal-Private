@@ -142,7 +142,7 @@ function txOut_(t) {
   return {
     ID: String(t.ID), Date: fmtDate_(t.Date), Type: t.Type, Category: String(t.Category), Amount: num_(t.Amount),
     Account: String(t.Account || ''), Note: String(t.Note || ''), ReceiptUrl: String(t.ReceiptUrl || ''), Source: String(t.Source || ''),
-    Item: String(t.Item || ''),
+    Item: String(t.Item || ''), Currency: String(t.Currency || '') === 'USD' ? 'USD' : 'THB', AmountFX: optNum_(t.AmountFX), Rate: optNum_(t.Rate),
   };
 }
 
@@ -157,11 +157,16 @@ function apiTransactions_(year) {
 function apiSaveTransaction_(t) {
   if (t.Type !== INCOME && t.Type !== EXPENSE) throw new Error('ประเภทไม่ถูกต้อง');
   if (!t.Category) throw new Error('กรุณาเลือกหมวด');
-  const amount = num_(t.Amount);
+  // รายการ USD: เก็บยอด USD ตรงๆ ส่วนบาทเป็นยอดประมาณ (USD × อัตราแลกเปลี่ยน)
+  const usd = t.Currency === 'USD';
+  const fx = usd ? cents_(num_(t.AmountFX)) : 0;
+  const rate = usd ? (num_(t.Rate) || usdRate_()) : '';
+  const amount = usd ? round2_(fx * rate) : num_(t.Amount);
   if (!amount) throw new Error('กรุณากรอกจำนวนเงิน');
   const row = {
     Date: toDate_(t.Date), Type: t.Type, Category: t.Category, Amount: amount,
     Account: t.Account || '', Note: t.Note || '', ReceiptUrl: t.ReceiptUrl || '', Item: t.Item || '',
+    Currency: usd ? 'USD' : '', AmountFX: usd ? fx : '', Rate: rate,
   };
   if (t.ID) {
     return txOut_(updateById_('tx', 'ID', t.ID, row));
@@ -592,8 +597,10 @@ function apiReceiveDividend_(d) {
   }
   const usdTxt = num_(d.amountUSD) ? ' $' + num_(d.amountUSD) + ' @' + rate : '';
   const note = d.note || ('ปันผล ' + f.Name + usdTxt);
+  const divUsd = foreign && num_(d.amountUSD) && !num_(d.amountTHBManual);
   apiSaveTransaction_({
     Date: d.date, Type: INCOME, Category: category, Amount: thb, Account: d.account || '', Note: note, Item: String(f.Name), Source: 'dividend',
+    Currency: divUsd ? 'USD' : '', AmountFX: divUsd ? num_(d.amountUSD) : '', Rate: divUsd ? rate : '',
   });
   if (d.mode === 'reinvest') {
     apiSaveContribution_({ date: d.date, account: d.account || '', note: 'ปันผลซื้อเพิ่ม ' + f.Name, lines: [{ fund: String(f.Name), amountTHB: thb, nav: num_(d.price) }] });
@@ -848,7 +855,34 @@ function apiDeletePayment_(id) {
 /* ============ ภาษี ============ */
 
 const TAX_FIELDS_ = ['IncomeOverride', 'Withheld', 'Ded_Expense', 'Ded_Personal', 'Ded_Family', 'Ded_Insurance',
-  'Ded_SocialSecurity', 'Ded_Fund', 'Ded_Property', 'Ded_Other', 'TaxOverride'];
+  'Ded_SocialSecurity', 'Ded_Fund', 'Ded_Property', 'Ded_Other', 'TaxOverride', 'ForeignRemitted'];
+const FOREIGN_UNREMITTED_ = 'รายได้ USD (ยังไม่นำกลับเป็นบาท)';
+
+/** เงินจากกอง USD ที่ถูกเปลี่ยนกลับเป็นบาทในปีนั้น (ถอนมาใช้ หรือย้ายเข้ากองบาท) */
+function foreignRemitted_(year) {
+  const funds = {};
+  readTable_('funds').forEach(f => { funds[String(f.Name)] = f; });
+  const isUsdSide = name => {
+    const f = funds[name];
+    if (!f) return false;
+    const k = fundKind_(f), tk = cleanTicker_(f.Ticker);
+    return k === KIND_USD || (isUnitKind_(k) && tk && tk.indexOf('BKK:') !== 0);
+  };
+  const all = readTable_('contributions');
+  let thb = 0, usd = 0;
+  all.forEach(c => {
+    if (fundKind_(funds[String(c.Fund)] || {}) !== KIND_USD) return;
+    if (fmtDate_(c.Date).slice(0, 4) !== String(year)) return;
+    const src = String(c.Source), cash = num_(c.Cash);
+    if (cash >= 0 || (src !== 'withdraw' && src !== 'transfer')) return;
+    if (src === 'transfer') {
+      const dest = all.filter(x => String(x.BatchID) === String(c.BatchID) && num_(x.AmountTHB) > 0).map(x => String(x.Fund));
+      if (!dest.length || dest.every(isUsdSide)) return; // ย้ายไปซื้อหุ้นต่างประเทศ/กอง USD อื่น ยังไม่ใช่การนำเงินกลับ
+    }
+    thb += -cash; usd += -num_(c.AmountFX);
+  });
+  return { thb: round2_(thb), usd: round2_(usd) };
+}
 
 function apiTax_(year) {
   year = Number(year) || new Date().getFullYear();
@@ -873,7 +907,8 @@ function apiTax_(year) {
   let autoIncome = 0;
   readTable_('tx').filter(t => t.Type === INCOME && monthStr_(t.Date).slice(0, 4) === String(year)).forEach(t => {
     const cat = String(t.Category);
-    if (noTax[cat]) excluded[cat] = round2_((excluded[cat] || 0) + num_(t.Amount));
+    if (String(t.Currency) === 'USD') excluded[FOREIGN_UNREMITTED_] = round2_((excluded[FOREIGN_UNREMITTED_] || 0) + num_(t.Amount));
+    else if (noTax[cat]) excluded[cat] = round2_((excluded[cat] || 0) + num_(t.Amount));
     else autoIncome += num_(t.Amount);
   });
   const years = rows.map(r => Number(r.Year));
@@ -883,6 +918,7 @@ function apiTax_(year) {
     row: out,
     autoIncome: round2_(autoIncome),
     excluded: excluded,
+    remitted: foreignRemitted_(year),
     brackets: readTable_('taxBrackets').map(b => ({ Min: num_(b.Min), Max: optNum_(b.Max), Rate: num_(b.Rate) })).sort((a, b) => a.Min - b.Min),
     years: Array.from(new Set(years)).sort((a, b) => b - a),
   };
