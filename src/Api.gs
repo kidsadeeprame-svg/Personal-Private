@@ -133,7 +133,7 @@ function apiInit_(month) {
 function usdRate_() {
   const cfg = getConfig_();
   const live = num_(cfg.USD_THB);
-  return live > 0 ? live : (num_(cfg.USD_THB_FALLBACK) || 33);
+  return Math.round((live > 0 ? live : (num_(cfg.USD_THB_FALLBACK) || 33)) * 10000) / 10000;
 }
 
 /* ============ รายรับ-รายจ่าย ============ */
@@ -529,9 +529,18 @@ function apiSaveContribution_(b) {
     if (cur === 'USD' && !rate) throw new Error('กรุณาใส่อัตราแลกเปลี่ยนของ ' + l.fund);
     // กอง USD เก็บยอดเป็น USD ตรงตามที่ใส่ (บาทใช้แค่เป็นต้นทุน)
     const fx = cur === 'USD' && num_(l.amountFX) ? cents_(num_(l.amountFX)) : 0;
-    const thb = fx ? round2_(fx * rate) : num_(l.amountTHB);
-    let units = '';
-    if (isUnitKind_(kind)) {
+    let thb = fx ? round2_(fx * rate) : num_(l.amountTHB);
+    if (cur !== 'USD' && !thb && num_(l.amountFX)) thb = round2_(num_(l.amountFX) * (num_(l.rate) || usdRate_()));
+    let units = '', usdNote = '';
+    if (isUnitKind_(kind) && num_(l.amountFX) && num_(l.navFX)) {
+      // ซื้อเป็น USD: หน่วย = USD ÷ ราคา USD · ต้นทุนบาท = USD × อัตราแลกเปลี่ยน
+      const r = num_(l.rate) || usdRate_(), fxAmt = cents_(num_(l.amountFX)), px = num_(l.navFX);
+      units = Math.round(fxAmt / px * 1e6) / 1e6;
+      thb = round2_(fxAmt * r);
+      usdNote = '$' + fxAmt + ' @$' + px;
+      const navThb = Math.round(px * r * 10000) / 10000;
+      if (!f.NavDate || fmtDate_(date) >= fmtDate_(f.NavDate)) navUpdates.push({ name: l.fund, nav: navThb });
+    } else if (isUnitKind_(kind)) {
       const nav = num_(l.nav) || num_(f.NAV);
       if (!nav) throw new Error('กรุณาใส่ราคา/NAV ที่ซื้อของ ' + l.fund);
       units = Math.round(thb / nav * 10000) / 10000;
@@ -540,7 +549,7 @@ function apiSaveContribution_(b) {
     return {
       ID: newId_('C'), BatchID: batch, Date: date, Fund: l.fund, Currency: cur,
       AmountFX: cur === 'USD' ? (fx || cents_(thb / rate)) : thb, Rate: rate, AmountTHB: thb,
-      Account: b.account || '', Note: b.note || '', Source: b.sourceFund ? 'transfer' : 'manual', Units: units, CreatedAt: createdAt,
+      Account: b.account || '', Note: [b.note || '', usdNote].filter(String).join(' '), Source: b.sourceFund ? 'transfer' : 'manual', Units: units, CreatedAt: createdAt,
     };
   });
   if (b.sourceFund) rows.push(transferOut_(b.sourceFund, rows.reduce((s, r) => s + num_(r.AmountTHB), 0), batch, date, b.note, createdAt, lines.map(l => l.fund), b.sourceNav, num_(b.sourceFX), num_(b.sourceRate)));

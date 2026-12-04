@@ -830,18 +830,19 @@ function contributionModal(batch, prefill) {
   // แสดงทุกกองที่ใช้งาน + กองในรายการเดิม (ถ้าถูกปิดไปแล้ว)
   const names = funds.map(f => f.Name).concat(Object.keys(byFund).filter(n => !funds.some(f => f.Name === n)));
   const fundOf = n => valFunds.find(f => f.Name === n) || S.boot.funds.find(f => f.Name === n) || { Name: n, Currency: 'THB' };
+  const rate0 = Math.round((num(first && first.Rate > 1 ? first.Rate : 0) || S.usdRate || S.boot.usdRate || 0) * 10000) / 10000;
+  const r4 = v => Math.round(v * 10000) / 10000;
   const rows = names.map(n => {
     const f = fundOf(n), c = byFund[n] || (prefill[n] !== undefined && prefill[n] !== '' ? { AmountTHB: prefill[n] } : null);
     const usd = f.Currency === 'USD', isFund = isUnitKind(f.Kind);
-    const nav = c && c.Units ? Math.round(c.AmountTHB / c.Units * 10000) / 10000 : (f.nav || f.NAV || '');
-    const r0 = c && c.Rate ? c.Rate : (S.usdRate || S.boot.usdRate);
-    const usdVal = !c ? '' : c.AmountFX !== undefined && c.Currency === 'USD' ? c.AmountFX : (r0 ? Math.round(c.AmountTHB / r0 * 100) / 100 : '');
-    return '<tr data-fund="' + esc(n) + '" data-kind="' + esc(f.Kind || '') + '"><td>' + esc(n) + ' <span class="badge">' + esc(f.Kind || f.Currency) + '</span></td>' +
-      '<td>' + (usd ? '<input type="number" step="0.01" class="l-usd" value="' + usdVal + '" placeholder="$ USD" style="text-align:right">'
-        : '<input type="number" step="0.01" class="l-thb" value="' + (c ? c.AmountTHB : '') + '" placeholder="0" style="text-align:right">') + '</td>' +
-      '<td>' + (usd ? '<input type="number" step="0.0001" class="l-rate" value="' + r0 + '" style="text-align:right" title="อัตราแลกเปลี่ยน (ใช้คิดต้นทุนเป็นบาท)">'
-        : isFund ? '<input type="number" step="0.0001" class="l-nav" value="' + nav + '" placeholder="' + priceWord(f.Kind) + '" style="text-align:right" title="' + priceWord(f.Kind) + ' ที่ซื้อ">'
-        : '<span class="muted">-</span>') + '</td>' +
+    const navThb = c && c.Units ? r4(c.AmountTHB / c.Units) : (f.nav || f.NAV || '');
+    const navUsd = f.priceCurrency === 'USD' && f.priceFX ? f.priceFX : (navThb && rate0 ? r4(navThb / rate0) : '');
+    const usdVal = !c ? '' : c.Currency === 'USD' && c.AmountFX !== undefined ? c.AmountFX : (rate0 ? Math.round(c.AmountTHB / rate0 * 100) / 100 : '');
+    return '<tr data-fund="' + esc(n) + '" data-kind="' + esc(f.Kind || '') + '" data-usdfund="' + (usd ? 1 : 0) + '" data-thb="' + (c ? c.AmountTHB : '') + '" data-usd="' + usdVal +
+      '" data-nav-thb="' + navThb + '" data-nav-usd="' + navUsd + '"><td>' + esc(n) + ' <span class="badge">' + esc(f.Kind || f.Currency) + '</span></td>' +
+      '<td><input type="number" step="0.01" class="l-amt" value="' + (usd ? usdVal : (c ? c.AmountTHB : '')) + '" style="text-align:right"></td>' +
+      '<td>' + (isFund ? '<input type="number" step="0.0001" class="l-nav" value="' + navThb + '" style="text-align:right" title="' + priceWord(f.Kind) + ' ที่ซื้อ">'
+        : usd ? '<span class="muted small l-rate-txt"></span>' : '<span class="muted">-</span>') + '</td>' +
       '<td class="num l-fx muted"></td></tr>';
   }).join('');
   openModal({
@@ -851,53 +852,78 @@ function contributionModal(batch, prefill) {
       field('วันที่', '<input type="date" name="date" value="' + (first ? first.Date : today()) + '">') +
       field('จ่ายจากบัญชี', '<select name="account">' + opts(accounts(first && first.Account), first ? first.Account : '', true) + '</select>') +
       (batch ? '' : field('เงินมาจาก', '<select name="sourceFund"><option value="">เงินใหม่ (นับเป็นเงินออมของเดือน)</option>' +
-        valFunds.filter(f => f.Active && f.valueTHB > 0).map(f => '<option value="' + esc(f.Name) + '" data-usd="' + (f.Currency === 'USD' ? 1 : 0) + '">ย้ายจากกอง ' + esc(f.Name) + ' (' + (f.Currency === 'USD' ? '$' + fmt(f.valueFX, 2) : money(f.valueTHB)) + ')</option>').join('') + '</select>', 'full') +
-        field('ตัดจากกอง USD ($)', '<input type="number" step="0.01" name="sourceFX" placeholder="ยอด USD ที่ใช้จริง">', 'c-srcfx hidden') +
-        field('อัตราแลกเปลี่ยน', '<input type="number" step="0.0001" name="sourceRate" value="' + (S.usdRate || S.boot.usdRate) + '">', 'c-srcfx hidden')) +
-      field('หมายเหตุ', '<input name="note" value="' + esc(first ? first.Note : '') + '">', 'full') + '</div>' +
-      '<table class="data lines-table"><thead><tr><th>กอง</th><th>จำนวนเงิน (บาท / กอง USD ใส่เป็น $)</th><th>อัตราแลกเปลี่ยน / NAV ที่ซื้อ</th><th class="num">ได้</th></tr></thead><tbody>' + rows +
+        valFunds.filter(f => f.Active && f.valueTHB > 0).map(f => '<option value="' + esc(f.Name) + '" data-usd="' + (f.Currency === 'USD' ? 1 : 0) + '">ย้ายจากกอง ' + esc(f.Name) + ' (' + (f.Currency === 'USD' ? '$' + fmt(f.valueFX, 2) : money(f.valueTHB)) + ')</option>').join('') + '</select>', 'full')) +
+      '<div class="full"><span class="small">ลงเป็นสกุลเงิน</span><div class="seg" style="margin:4px 0 0">' +
+        '<label><input type="radio" name="ccy" value="THB" checked> ฿ บาท</label><label><input type="radio" name="ccy" value="USD"> $ USD</label></div></div>' +
+      field('อัตราแลกเปลี่ยน (บาท/USD)', '<input type="number" step="0.0001" name="rate" value="' + rate0 + '">') +
+      field('หมายเหตุ', '<input name="note" value="' + esc(first ? first.Note : '') + '">') + '</div>' +
+      '<table class="data lines-table"><thead><tr><th>กอง</th><th id="l-amt-h">จำนวนเงิน</th><th id="l-nav-h">ราคา/NAV ที่ซื้อ</th><th class="num">ได้</th></tr></thead><tbody>' + rows +
       '</tbody><tfoot><tr><td>รวม</td><td class="num" id="l-total">฿0</td><td></td><td></td></tr></tfoot></table>' +
-      '<p class="muted small">ใส่เฉพาะกองที่ลงเงินครั้งนี้ ช่องที่ว่างไว้จะไม่ถูกบันทึก · กองทุนรวม/หุ้นใส่ราคาที่ซื้อ ระบบคำนวณจำนวนหน่วยให้ · ' +
-      'ถ้าใช้เงินที่เก็บไว้ในกองอื่น (เช่น เงินปันผลสะสม) เลือก "ย้ายจากกอง…" จะไม่ถูกนับเป็นเงินออมซ้ำ</p>',
+      '<p class="muted small" id="l-help"></p>',
     onOpen: root => {
       const pf = Object.keys(prefill)[0];
-      if (pf) { const el = $('tr[data-fund="' + CSS.escape(pf) + '"] .l-thb', root); if (el) setTimeout(() => el.focus(), 50); }
-      const recalc = () => {
-        let total = 0;
-        const sf = $('select[name=sourceFund]', root);
-        const srcUsd = sf && sf.selectedOptions[0] && sf.selectedOptions[0].dataset.usd === '1';
-        $$('.c-srcfx', root).forEach(x => x.classList.toggle('hidden', !srcUsd));
+      if (pf) { const el = $('tr[data-fund="' + CSS.escape(pf) + '"] .l-amt', root); if (el) setTimeout(() => el.focus(), 50); }
+      const mode = () => $('input[name=ccy]:checked', root).value;
+      let last = 'THB';
+      const applyMode = () => {
+        const usdMode = mode() === 'USD', rate = num($('input[name=rate]', root).value);
+        $('#l-amt-h', root).textContent = usdMode ? 'จำนวนเงิน (USD)' : 'จำนวนเงิน (บาท · กอง USD ใส่เป็น $)';
+        $('#l-nav-h', root).textContent = usdMode ? 'ราคาที่ซื้อ (USD)' : 'ราคา/NAV ที่ซื้อ (บาท)';
+        $('#l-help', root).textContent = usdMode
+          ? 'ทุกช่องเป็น USD ตามที่เห็นในแอปลงทุน · บาทใช้แค่คำนวณต้นทุน/มูลค่าเทียบ · ถ้าเงินมาจากกอง USD ระบบตัดยอด USD รวมจากกองนั้นให้'
+          : 'ใส่เฉพาะกองที่ลงเงินครั้งนี้ · กองทุน/หุ้นใส่ราคาที่ซื้อ ระบบคำนวณจำนวนหน่วยให้ · เลือก "ย้ายจากกอง…" ถ้าใช้เงินที่อยู่ในกองอื่น (ไม่นับเป็นเงินออมซ้ำ)';
+        if (mode() === last) return;
+        // แปลงตัวเลขที่ใส่ไว้แล้วให้เป็นสกุลใหม่
         $$('tr[data-fund]', root).forEach(tr => {
-          const rate = $('.l-rate', tr), nav = $('.l-nav', tr), usdIn = $('.l-usd', tr);
-          const thb = usdIn ? num(usdIn.value) * num(rate.value) : num($('.l-thb', tr).value);
-          total += thb;
-          let out = '';
-          if (usdIn && thb) out = '≈ ' + money(thb);
-          if (nav && thb && num(nav.value)) out = fmt(thb / num(nav.value), 4) + ' ' + unitWord(tr.dataset.kind);
+          const amt = $('.l-amt', tr), nav = $('.l-nav', tr);
+          if (tr.dataset.usdfund !== '1' && amt.value && rate) amt.value = usdMode ? Math.round(num(amt.value) / rate * 100) / 100 : Math.round(num(amt.value) * rate * 100) / 100;
+          if (nav) nav.value = usdMode ? (tr.dataset.navUsd || (nav.value && rate ? r4(num(nav.value) / rate) : '')) : (nav.value && rate ? r4(num(nav.value) * rate) : tr.dataset.navThb);
+        });
+        last = mode();
+      };
+      const recalc = () => {
+        applyMode();
+        const usdMode = mode() === 'USD', rate = num($('input[name=rate]', root).value);
+        let total = 0, totalUsd = 0;
+        $$('tr[data-fund]', root).forEach(tr => {
+          const v = num($('.l-amt', tr).value), nav = $('.l-nav', tr), usdLine = usdMode || tr.dataset.usdfund === '1';
+          const thb = usdLine ? v * rate : v;
+          total += thb; if (usdLine) totalUsd += v;
+          $('.l-amt', tr).placeholder = usdLine ? '$ USD' : '฿ 0';
+          let out = usdLine && v ? '≈ ' + money(thb) : '';
+          if (nav && v && num(nav.value)) out = fmt(v / num(nav.value), 6).replace(/\.?0+$/, '') + ' ' + unitWord(tr.dataset.kind) + (usdLine ? ' · ≈ ' + money(thb) : '');
           $('.l-fx', tr).textContent = out;
         });
-        $('#l-total', root).textContent = money(total);
+        $('#l-total', root).textContent = (totalUsd ? '$' + fmt(totalUsd, 2) + ' · ' : '') + '≈ ' + money(total);
       };
+      const sf = $('select[name=sourceFund]', root);
+      if (sf) sf.addEventListener('change', () => {
+        const usd = sf.selectedOptions[0] && sf.selectedOptions[0].dataset.usd === '1';
+        $('input[name=ccy][value=' + (usd ? 'USD' : 'THB') + ']', root).checked = true; // เงินจากบัญชี USD = ลงเป็น USD, เงินใหม่ = บาท
+        recalc();
+      });
       root.addEventListener('input', recalc);
       root.addEventListener('change', recalc);
       recalc();
     },
     onSubmit: async form => {
       const f = readForm(form);
+      const usdMode = f.ccy === 'USD', rate = num(f.rate);
+      if (!rate && $$('tr[data-fund]', form).some(tr => (usdMode || tr.dataset.usdfund === '1') && num($('.l-amt', tr).value))) throw new Error('กรุณาใส่อัตราแลกเปลี่ยน');
       const lines = $$('tr[data-fund]', form).map(tr => {
-        const rate = $('.l-rate', tr) ? num($('.l-rate', tr).value) : 1, usdIn = $('.l-usd', tr);
-        const fx = usdIn ? num(usdIn.value) : 0;
-        return {
-          fund: tr.dataset.fund, amountTHB: usdIn ? Math.round(fx * rate * 100) / 100 : num($('.l-thb', tr).value), amountFX: fx || '',
-          rate: rate, nav: $('.l-nav', tr) ? num($('.l-nav', tr).value) : '',
-        };
-      }).filter(l => l.amountTHB || l.amountFX);
+        const v = num($('.l-amt', tr).value), navIn = $('.l-nav', tr), usdLine = usdMode || tr.dataset.usdfund === '1';
+        if (!v) return null;
+        const l = { fund: tr.dataset.fund, rate: rate };
+        if (usdLine) { l.amountFX = v; l.amountTHB = Math.round(v * rate * 100) / 100; } else { l.amountTHB = v; }
+        if (navIn) { if (usdMode) l.navFX = num(navIn.value); else l.nav = num(navIn.value); }
+        return l;
+      }).filter(Boolean);
       if (!lines.length) throw new Error('กรุณาใส่จำนวนเงินอย่างน้อย 1 กอง');
-      const noNav = lines.find(l => l.nav === 0);
-      if (noNav) throw new Error('กรุณาใส่ NAV ที่ซื้อของ ' + noNav.fund);
+      const noNav = lines.find(l => l.nav === 0 || l.navFX === 0);
+      if (noNav) throw new Error('กรุณาใส่ราคาที่ซื้อของ ' + noNav.fund);
       const srcUsd = f.sourceFund && (valFunds.find(x => x.Name === f.sourceFund) || {}).Currency === 'USD';
       await api('saveContribution', { BatchID: first ? first.BatchID : '', date: f.date, account: f.account, note: f.note, lines, sourceFund: f.sourceFund || '',
-        sourceFX: srcUsd ? num(f.sourceFX) : '', sourceRate: srcUsd ? num(f.sourceRate) : '' });
+        sourceFX: srcUsd && usdMode ? Math.round(lines.reduce((s, l) => s + (l.amountFX || 0), 0) * 100) / 100 : '', sourceRate: srcUsd ? rate : '' });
       toast('บันทึกแล้ว'); refresh();
     },
   });
