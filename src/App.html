@@ -354,6 +354,12 @@ PAGES.dashboard = async token => {
     if (!S.investFunds) { try { S.investFunds = (await api('invest')).funds; } catch (e) { /* ใช้ข้อมูลพื้นฐาน */ } }
     contributionModal(null, i && i.fund ? { [i.fund]: i.remaining } : {});
   }));
+  const dw = $('#d-withdraw');
+  if (dw) dw.addEventListener('click', async () => {
+    const sp = d.savingsPlan, wp = sp.withdrawPlan;
+    const inv = await api('invest'); S.investFunds = inv.funds;
+    withdrawModal(inv, { fund: wp.fund || defaultWithdrawFund(), amount: Math.max(0, wp.amount - sp.withdrawn), planned: true });
+  });
   $$('[data-go]').forEach(a => a.addEventListener('click', () => go(a.dataset.go)));
   const postAll = $('#post-recurring');
   if (postAll) postAll.addEventListener('click', async () => {
@@ -466,7 +472,13 @@ function allocationHtml(d, pn, c) {
     html += row('เงินออม/ลงทุน <span class="small muted">(แบ่งรายกองได้ที่แผน → ▸ เงินออม/ลงทุน)</span>', sp.plan, sp.done,
       '<button class="btn sm' + (sp.remaining > 0 ? ' primary' : '') + '" data-dsave="-1">ออม</button>', 'ok');
   }
-  if (sp.withdrawn) html += row('ดึงเงินออมออกมาใช้', pn.withdraw || 0, sp.withdrawn, '');
+  const wp = sp.withdrawPlan || { amount: 0, fund: '' };
+  if (sp.withdrawn || wp.amount) {
+    const by = (sp.withdrawnBy || []).map(w => esc(w.fund) + ' ' + fmt(w.amount, 0)).join(', ');
+    html += row('ดึงเงินออมออกมาใช้' + (wp.amount ? ' <span class="small muted">· แผน: จาก <b>' + esc(wp.fund || defaultWithdrawFund()) + '</b></span>' : '') +
+      (by ? '<div class="small muted">ดึงแล้วจาก ' + by + '</div>' : ''), wp.amount, sp.withdrawn,
+      wp.amount ? '<button class="btn sm' + (wp.amount > sp.withdrawn ? ' primary' : '') + '" id="d-withdraw">ดึง</button>' : '');
+  }
   html += '</tbody><tfoot>' +
     '<tr><td>รายรับ</td><td class="num">' + fmt(pn.income, 0) + '</td><td class="num">' + fmt(c.income, 0) + '</td><td colspan="3"></td></tr>' +
     '<tr><td>− รายจ่าย</td><td class="num">' + fmt(pn.expense, 0) + '</td><td class="num">' + fmt(c.expense, 0) + '</td><td colspan="3"></td></tr>' +
@@ -1035,7 +1047,7 @@ function withdrawModal(d, pre) {
   const em = funds.filter(f => f.Goal === 'ฉุกเฉิน').sort((a, b) => b.valueTHB - a.valueTHB)[0] || funds[0];
   const sel = pre.fund || em.Name;
   openModal({
-    title: pre.fund ? 'ขาย / ถอนจาก ' + pre.fund : 'ดึงเงินออกมาใช้',
+    title: pre.planned ? 'ดึงเงินออมมาใช้ตามแผน' : pre.fund ? 'ขาย / ถอนจาก ' + pre.fund : 'ดึงเงินออกมาใช้',
     body: '<div class="form-grid">' +
       field('ดึงจากกอง', '<select name="fund">' + funds.map(f => '<option value="' + esc(f.Name) + '"' + (f.Name === sel ? ' selected' : '') + '>' + esc(f.Name) + ' (' + (f.Currency === 'USD' ? '$' + fmt(f.valueFX, 2) : money(f.valueTHB)) + ')</option>').join('') + '</select>', 'full') +
       field('วันที่', '<input type="date" name="date" value="' + (pre.date || today()) + '">') +
@@ -1065,7 +1077,8 @@ function withdrawModal(d, pre) {
         if (destSel.value === f.Name) destSel.value = '';
         $('.w-refill', root).classList.toggle('hidden', !!destSel.value);
         const usdAmt = f.Currency === 'USD' ? num($('input[name=amountUSD]', root).value) : 0;
-        $('#w-info', root).innerHTML = (f.Currency === 'USD' ? 'ยอดในกอง $' + fmt(f.valueFX, 2) + (usdAmt ? ' → เหลือ $' + fmt(f.valueFX - usdAmt, 2) + ' (≈ ' + money(amt) + ')' : '')
+        $('#w-info', root).innerHTML = '<div style="font-size:14px;margin-bottom:4px">ดึงจากกอง <b>' + esc(f.Name) + '</b>' + (f.Goal ? ' (' + esc(f.Goal) + ')' : '') +
+          (pre.planned && pre.fund && pre.fund !== f.Name ? ' <span class="badge warn">ไม่ตรงกับแผน (' + esc(pre.fund) + ')</span>' : '') + '</div>' + (f.Currency === 'USD' ? 'ยอดในกอง $' + fmt(f.valueFX, 2) + (usdAmt ? ' → เหลือ $' + fmt(f.valueFX - usdAmt, 2) + ' (≈ ' + money(amt) + ')' : '')
           : 'ยอดในกอง ' + money(f.valueTHB) + (amt ? ' → เหลือ ' + money(f.valueTHB - amt) : '')) +
           (isUnitKind(f.Kind) && amt && num(navIn.value) ? ' · ขาย ' + fmt(amt / num(navIn.value), 4) + ' ' + unitWord(f.Kind) : '') +
           '<br>ในสรุปเดือนนี้จะหักออกจากเงินออม (ไม่นับเป็นรายรับ)';
@@ -1084,7 +1097,7 @@ function withdrawModal(d, pre) {
         toast('ย้ายเงินเข้ากอง ' + f.dest + ' แล้ว'); refresh(); return;
       }
       await api('withdraw', { fund: f.fund, date: f.date, amountTHB: num(f.amountTHB), amountUSD: srcUsd ? num(f.amountUSD) : '', rate: num(f.rate), nav: num(f.nav), account: f.account, note: f.note, refill: f.refill });
-      toast('บันทึกการดึงเงินแล้ว'); refresh();
+      toast('ดึงเงินจากกอง ' + f.fund + ' ' + (srcUsd ? '$' + fmt(num(f.amountUSD), 2) : money(num(f.amountTHB))) + ' แล้ว'); clearApiCache(); refresh();
     },
   });
 }
@@ -1694,6 +1707,9 @@ async function planMonthHtml() {
   const S_open = S.planOpen = S.planOpen || {};
   const cellHtml = (r, c, j) => c.readonly
     ? '<span class="pl-ro' + (r.hasItems ? ' pl-sum' : ' muted') + '" data-r="' + r.idx + '" data-c="' + j + '">' + (c.v ? fmt(c.v, 0) : '-') + '</span>'
+    : r.type === PLAN_WITHDRAW_TYPE ? '<span class="pl-wrap"><input class="pl-cell' + (c.own ? ' own' : '') + '" data-r="' + r.idx + '" data-c="' + j + '" value="' + (c.v ? Math.round(c.v * 100) / 100 : '') + '" placeholder="0" title="' +
+      (c.v ? 'ดึงจากกอง ' + esc(c.fund || defaultWithdrawFund()) : 'ใส่ยอดที่จะดึงจากเงินออมเดือนนี้') + '">' + (c.v ? '<div class="small muted" style="font-size:10px;white-space:nowrap">' + esc(c.fund || defaultWithdrawFund()) + '</div>' : '') +
+      '<a class="pl-undo" data-r="' + r.idx + '" data-c="' + j + '" title="ล้าง">↺</a></span>'
     : '<span class="pl-wrap"><input class="pl-cell' + (c.own ? ' own' : '') + (c.own && !c.v && c.def ? ' zero' : '') + '" data-r="' + r.idx + '" data-c="' + j + '" value="' + (c.v || c.own ? Math.round(c.v * 100) / 100 : '') + '" placeholder="0" title="' +
       (c.own ? 'แก้เอง' + (c.src === 'import' ? ' (นำเข้าจาก Expen Life)' : '') + ' · ค่าตั้งต้น ' + fmt(c.def) + ' · กด ↺ เพื่อกลับไปใช้ค่าตั้งต้น' : 'ค่าตั้งต้น · ลบตัวเลข/ใส่ 0 = เดือนนี้ไม่มีรายการนี้') + '">' +
       '<a class="pl-undo" data-r="' + r.idx + '" data-c="' + j + '" title="กลับไปใช้ค่าตั้งต้น ' + fmt(c.def, 0) + '">↺</a></span>';
@@ -1704,7 +1720,12 @@ async function planMonthHtml() {
     let out = '<tr class="pl-sec"><td colspan="' + (p.months.length + 2) + '"><b class="' + cls + '">' + title + '</b></td></tr>';
     rows.forEach(r => {
       if (r.installment) { out += rowHtml(r, 'muted', '&nbsp;&nbsp;↳ ' + esc(rowLabel(r))); return; }
-      if (r.type === PLAN_WITHDRAW_TYPE) { out += rowHtml(r, '', esc(r.category) + ' <span class="muted small">(เช่น จากเงินฉุกเฉิน)</span>'); return; }
+      if (r.type === PLAN_WITHDRAW_TYPE) {
+        const fs = r.cells.filter(c => c.v).map(c => c.fund || '').filter((f, i, a) => a.indexOf(f) === i);
+        out += rowHtml(r, '', esc(r.category) + ' <a class="pl-wfund small" style="cursor:pointer" title="เลือกกองที่จะดึงเงินออกมา">' +
+          (fs.length ? 'จาก ' + fs.map(f => f ? esc(f) : '<span class="badge warn">ยังไม่เลือกกอง</span>').join(', ') : '(เลือกกองที่จะดึง)') + ' ✎</a>');
+        return;
+      }
       if (r.sub) return;
       const key = r.type + '|' + r.category;
       const open = !!S_open[key];
@@ -1786,7 +1807,8 @@ async function planMonthHtml() {
           inp.classList.toggle('own', c.own);
           inp.classList.toggle('zero', c.own && !v && !!c.def);
           planRecalc();
-          try { await api('savePlanCell', S.planData.months[+inp.dataset.c], r.type, r.category, reset ? '' : v, r.item || ''); }
+          const item = r.type === PLAN_WITHDRAW_TYPE ? (c.fund = c.fund || defaultWithdrawFund()) : r.item || '';
+          try { await api('savePlanCell', S.planData.months[+inp.dataset.c], r.type, r.category, reset ? '' : v, item); if (r.type === PLAN_WITHDRAW_TYPE) planMonthRerender(); }
           catch (e) { toast(errMsg(e), true); }
         };
         inp.addEventListener('change', () => setCell(false));
@@ -1798,6 +1820,34 @@ async function planMonthHtml() {
 }
 
 function planMonthRerender() { clearApiCache(); refresh(); }
+
+/** กองที่ใช้ดึงเงินออมโดยปริยาย: กองเงินฉุกเฉิน (ไม่ใช่หุ้น) */
+function defaultWithdrawFund() {
+  const fs = (S.boot.funds || []).filter(f => f.Active && !isUnitKind(f.Kind));
+  const em = fs.find(f => f.Goal === 'ฉุกเฉิน') || fs[0];
+  return em ? em.Name : '';
+}
+
+/** เลือกกองที่จะดึงเงินออมมาใช้ (แจ้งไว้ในแผนล่วงหน้า) · list: [{month, idx, add}] add = ยอดที่เติมเพิ่ม */
+function withdrawFundModal(list) {
+  const p = S.planData, wr = p.rows.find(r => r.type === PLAN_WITHDRAW_TYPE);
+  const funds = (S.boot.funds || []).filter(f => f.Active);
+  const cur = (wr.cells[list[0].idx] || {}).fund || defaultWithdrawFund();
+  openModal({
+    title: 'ดึงเงินออมมาใช้ จากกองไหน',
+    body: '<div class="form-grid">' +
+      field('ดึงจากกอง', '<select name="fund">' + funds.map(f => '<option value="' + esc(f.Name) + '"' + (f.Name === cur ? ' selected' : '') + '>' + esc(f.Name) + (f.Goal ? ' · ' + esc(f.Goal) : '') + '</option>').join('') + '</select>', 'full') +
+      '<div class="full"><table class="data"><thead><tr><th>รอบ</th><th class="num">ยอดที่จะดึง</th></tr></thead><tbody>' +
+      list.map(t => '<tr><td>' + monthLabel(t.month) + '</td><td class="num">' + fmt(Math.ceil(wr.cells[t.idx].v + t.add), 0) + '</td></tr>').join('') +
+      '</tbody></table></div><p class="full muted small" style="margin:0">ระบบจะแจ้งบนหน้าแรกของรอบนั้นว่าต้องดึงจากกองนี้ กด "ดึง" แล้วจะบันทึกการถอนจากกองนี้ให้</p></div>',
+    submitText: 'บันทึก',
+    onSubmit: async form => {
+      const fund = readForm(form).fund;
+      for (const t of list) await api('savePlanCell', t.month, PLAN_WITHDRAW_TYPE, wr.category, Math.ceil(wr.cells[t.idx].v + t.add), fund);
+      toast('แผนดึงเงินจาก ' + fund + ' ' + list.length + ' เดือน'); planMonthRerender();
+    },
+  });
+}
 
 /** คำนวณยอดรวม/คงเหลือ/เตือน/กราฟ ในหน้าแผน (ไม่ต้องโหลดใหม่) */
 function planRecalc() {
@@ -1843,18 +1893,13 @@ function planRecalc() {
     : '<b class="income">✓ ทุกเดือนในแผนมีเงินพอ</b> <span class="muted small">คงเหลือรวม ' + money(tot.reduce((a, t) => a + t.remaining, 0)) + '</span>';
   box.style.borderColor = neg.length ? 'var(--bad)' : '';
   const fillBtn = $('#pl-fill-all');
-  if (fillBtn) fillBtn.addEventListener('click', async () => {
+  if (fillBtn) fillBtn.addEventListener('click', () => withdrawFundModal(neg.map(t => ({ month: t.month, idx: t.idx, add: -t.remaining }))));
+  const wf = $('.pl-wfund');
+  if (wf) wf.addEventListener('click', () => {
     const wr = p.rows.find(r => r.type === PLAN_WITHDRAW_TYPE);
-    fillBtn.disabled = true;
-    try {
-      for (const t of neg) {
-        const c = wr.cells[t.idx];
-        c.v = Math.ceil(c.v - t.remaining); c.own = true;
-        await api('savePlanCell', t.month, PLAN_WITHDRAW_TYPE, wr.category, c.v, '');
-      }
-      toast('ใส่ยอดดึงจากเงินออมแล้ว ' + neg.length + ' เดือน · ตอนดึงจริงให้กด "ดึงเงินออกมาใช้" ในหน้าเงินออม/ลงทุน');
-      planMonthRerender();
-    } catch (e) { toast(errMsg(e), true); fillBtn.disabled = false; }
+    const list = wr.cells.map((c, j) => ({ month: p.months[j], idx: j, add: 0 })).filter(t => wr.cells[t.idx].v);
+    if (!list.length) return toast('ยังไม่มียอดดึงเงินออมในแผน ใส่ตัวเลขในแถว "ดึงเงินออมมาใช้" ก่อน', true);
+    withdrawFundModal(list);
   });
   chart('ch-plan', {
     type: 'bar',

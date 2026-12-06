@@ -530,7 +530,16 @@ function savingsPlan_(month) {
   Object.keys(done).forEach(n => { if (!used[n]) items.push({ name: n, fund: n, plan: 0, done: round2_(done[n]) }); });
   items.forEach(i => { i.remaining = round2_(Math.max(0, i.plan - i.done)); });
   const total = parent ? round2_(parent.cells[0].v) : 0;
-  return { month: month, plan: total, done: round2_(doneTotal), withdrawn: round2_(withdrawn), remaining: round2_(Math.max(0, total - doneTotal)), items: items, split: subs.length > 0 };
+  // แผนดึงเงินออมมาใช้ของรอบนี้ + ดึงจริงจากกองไหนไปเท่าไร
+  const wr = plan.rows.find(r => r.type === PLAN_WITHDRAW_TYPE);
+  const wc = wr ? wr.cells[0] : { v: 0, fund: '' };
+  const withdrawnBy = {};
+  readTable_('contributions').forEach(c => {
+    if (cycleMonth_(c.Date) !== month || String(c.Source) !== 'withdraw') return;
+    withdrawnBy[String(c.Fund)] = round2_((withdrawnBy[String(c.Fund)] || 0) - contribCash_(c));
+  });
+  return { month: month, plan: total, done: round2_(doneTotal), withdrawn: round2_(withdrawn), remaining: round2_(Math.max(0, total - doneTotal)), items: items, split: subs.length > 0,
+    withdrawPlan: { amount: round2_(wc.v), fund: wc.fund || '' }, withdrawnBy: Object.keys(withdrawnBy).map(f => ({ fund: f, amount: withdrawnBy[f] })) };
 }
 
 function apiInvest_() {

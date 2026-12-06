@@ -262,7 +262,14 @@ function buildPlan_(months) {
   const incomeTotal = j => incomeRows.filter(r => !r.sub).reduce((a, r) => a + r.cells[j].v, 0);
   const savingRows = catRows(PLAN_SAVING_TYPE, PLAN_SAVING, m => incomeTotal(months.indexOf(m)) * s.savingPct / 100);
   // ดึงจากเงินออมมาใช้ (ค่าตั้งต้น 0 ใส่เองหรือกดปุ่มเติมส่วนที่ขาด)
-  const withdrawRow = { type: PLAN_WITHDRAW_TYPE, category: PLAN_WITHDRAW, cells: months.map(m => cell(m, PLAN_WITHDRAW_TYPE, PLAN_WITHDRAW, 0)) };
+  // กองที่จะดึงเก็บไว้ในช่อง Item ของแผน (1 กองต่อเดือน)
+  const wPrefix = m => m + '|' + PLAN_WITHDRAW_TYPE + '|' + PLAN_WITHDRAW + '|';
+  const withdrawRow = { type: PLAN_WITHDRAW_TYPE, category: PLAN_WITHDRAW, cells: months.map(m => {
+    const k = Object.keys(ov).find(x => x.indexOf(wPrefix(m)) === 0);
+    const c = k ? { v: ov[k].amount, def: 0, own: true, src: ov[k].source } : { v: 0, def: 0, own: false };
+    c.fund = k ? k.slice(wPrefix(m).length) : '';
+    return c;
+  }) };
 
   return {
     months, savingPct: s.savingPct,
@@ -322,7 +329,8 @@ function apiSavePlanCell_(month, type, category, amount, item) {
   item = String(item || '');
   if (!month || !category) throw new Error('ข้อมูลไม่ครบ');
   if ([INCOME, EXPENSE, PLAN_SAVING_TYPE, PLAN_WITHDRAW_TYPE].indexOf(type) < 0) throw new Error('ประเภทไม่ถูกต้อง');
-  deleteWhere_('plan', r => monthStr_(r.Month) === month && r.Type === type && String(r.Category) === category && String(r.Item || '') === item);
+  // ดึงเงินออม: 1 เดือนมีได้ 1 กอง (Item = ชื่อกอง)
+  deleteWhere_('plan', r => monthStr_(r.Month) === month && r.Type === type && String(r.Category) === category && (type === PLAN_WITHDRAW_TYPE || String(r.Item || '') === item));
   if (amount !== '' && amount !== null && amount !== undefined) {
     appendRows_('plan', [{ Month: month, Type: type, Category: category, Amount: num_(amount), Source: 'manual', Item: item }]);
   }
