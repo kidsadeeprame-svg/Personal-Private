@@ -492,15 +492,63 @@ function goalsStatus_(funds) {
   const list = goals_();
   const names = list.map(g => g.Name);
   funds.forEach(f => { if (f.Goal && names.indexOf(String(f.Goal)) < 0) { names.push(String(f.Goal)); list.push({ Name: String(f.Goal), Target: 0, TargetDate: '' }); } });
+  const planned = goalPlanned_(list, funds, now);
   return list.map(g => {
     const value = round2_(funds.filter(f => String(f.Goal) === g.Name).reduce((s, f) => s + f.valueTHB, 0));
-    let monthsLeft = 0, monthlyNeeded = 0;
+    let monthsLeft = 0, monthlyNeeded = 0, plan = 0, projected = value, shortfall = 0, extraMonthly = 0, reach = '';
     if (g.TargetDate && g.Target) {
       for (let m = now; m <= g.TargetDate && monthsLeft < 600; m = addMonths_(m, 1)) monthsLeft++;
       monthlyNeeded = monthsLeft ? round2_(Math.max(0, g.Target - value) / monthsLeft) : round2_(Math.max(0, g.Target - value));
+      // ยอดที่วางแผนออมเข้ากองของเป้าหมายนี้ไว้แล้ว (ถึงเดือนเป้าหมาย)
+      const pm = planned[g.Name] || {};
+      plan = round2_(Object.keys(pm).filter(m => m <= g.TargetDate).reduce((a, m) => a + pm[m], 0));
+      projected = round2_(value + plan);
+      shortfall = round2_(Math.max(0, g.Target - projected));
+      extraMonthly = monthsLeft ? round2_(shortfall / monthsLeft) : shortfall;
+      // เดือนที่ยอดสะสมตามแผนจะถึงเป้า
+      let cum = value;
+      if (cum >= g.Target) reach = now;
+      else Object.keys(pm).sort().some(m => { cum += pm[m]; if (cum >= g.Target) { reach = m; return true; } return false; });
     }
-    return { goal: g.Name, target: g.Target, value: value, date: g.TargetDate, monthsLeft: monthsLeft, monthlyNeeded: monthlyNeeded };
+    return { goal: g.Name, target: g.Target, value: value, date: g.TargetDate, monthsLeft: monthsLeft, monthlyNeeded: monthlyNeeded,
+      planned: plan, projected: projected, shortfall: shortfall, extraMonthly: extraMonthly, reachMonth: reach };
   }).filter(g => g.target || g.value);
+}
+
+/**
+ * ยอดออมตามแผน (ยังไม่ได้ลง) ของแต่ละเป้าหมาย ตั้งแต่รอบนี้ถึงเดือนเป้าหมาย
+ * นับจากรายการย่อยของแผนออมที่ชื่อตรงกับกอง − แผนดึงเงินออมจากกองนั้น · รอบนี้หักยอดที่ลงไปแล้ว
+ */
+function goalPlanned_(list, funds, now) {
+  const out = {};
+  if (!list.some(g => g.TargetDate && g.Target)) return out;
+  const last = addMonths_(now, 35); // ดูแผนล่วงหน้า 3 ปี เพื่อบอกว่าจะครบเดือนไหน
+  const months = [];
+  for (let m = now; m <= last && months.length < 120; m = addMonths_(m, 1)) months.push(m);
+  const plan = buildPlan_(months);
+  const goalOf = name => { const f = funds.find(x => normItem_(x.Name) === normItem_(name)); return f ? String(f.Goal || '') : ''; };
+  const sp = savingsPlan_(now);
+  const doneNow = {};
+  sp.items.forEach(i => { if (i.fund) doneNow[i.fund] = i.done; });
+  (sp.withdrawnBy || []).forEach(w => { doneNow['-' + w.fund] = w.amount; });
+  const add = (goal, m, v) => {
+    const o = out[goal] = out[goal] || {};
+    o[m] = (o[m] || 0) + v;
+  };
+  plan.rows.forEach(r => {
+    if (r.type === PLAN_SAVING_TYPE && r.sub && r.item) {
+      const goal = goalOf(r.item), f = funds.find(x => normItem_(x.Name) === normItem_(r.item));
+      if (!goal) return;
+      r.cells.forEach((c, j) => add(goal, months[j], j === 0 ? Math.max(0, c.v - (doneNow[f.Name] || 0)) : c.v));
+    } else if (r.type === PLAN_WITHDRAW_TYPE) {
+      r.cells.forEach((c, j) => {
+        if (!c.v) return;
+        const goal = goalOf(c.fund || '');
+        if (goal) add(goal, months[j], -(j === 0 ? Math.max(0, c.v - (doneNow['-' + c.fund] || 0)) : c.v));
+      });
+    }
+  });
+  return out;
 }
 
 /** แผนออมของรอบ: ยอดจากแผนรายเดือน เทียบกับที่ลงเงินจริง (แยกรายกองถ้าแบ่งแผนออมเป็นรายการย่อยชื่อเดียวกับกอง) */

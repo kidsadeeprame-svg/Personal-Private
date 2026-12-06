@@ -404,8 +404,12 @@ function budgetsHtml(list) {
 function goalsHtml(goals) {
   return goals.map(g => {
     const pct = g.target ? g.value / g.target * 100 : 0;
-    const need = g.date && g.target ? (g.value >= g.target ? '<span class="income">ถึงเป้าแล้ว 🎉</span>' :
-      'ต้องออมเดือนละ <b>' + money(g.monthlyNeeded) + '</b> ถึง ' + monthLabel(g.date) + ' (' + g.monthsLeft + ' เดือน)') : '';
+    const need = g.date && g.target ? (g.value >= g.target ? '<span class="income">ถึงเป้าแล้ว 🎉</span>'
+      : g.planned || g.reachMonth ? (g.reachMonth ? 'ตามแผนจะครบเป้า <b class="' + (g.reachMonth <= g.date ? 'income' : 'expense') + '">' + monthLabel(g.reachMonth) + '</b>' +
+          (g.reachMonth <= g.date ? ' ✓ ทันกำหนด ' : ' (ช้ากว่ากำหนด ') + monthLabel(g.date) + (g.reachMonth <= g.date ? '' : ')') + '<br>' : 'ตามแผนยังไม่ครบเป้าภายใน 3 ปี<br>') +
+        'ตามแผนจะออมเพิ่ม <b>' + money(g.planned) + '</b> → คาดว่ามี <b>' + money(g.projected) + '</b> ภายใน ' + monthLabel(g.date) + ' · ' +
+        (g.shortfall > 0 ? '<span class="expense">ยังขาด ' + money(g.shortfall) + '</span> (ถ้าอยากทัน ' + monthLabel(g.date) + ' เพิ่มอีกเดือนละ ' + money(g.extraMonthly) + ')' : '<span class="income">ถึงเป้า</span>')
+      : 'ต้องออมเดือนละ <b>' + money(g.monthlyNeeded) + '</b> ถึง ' + monthLabel(g.date) + ' (' + g.monthsLeft + ' เดือน) <span class="muted">· ยังไม่มีแผนออมเข้ากองของเป้าหมายนี้</span>') : '';
     return '<div class="budget-row"><div class="top"><span>' + esc(g.goal) + '</span><span class="small muted">' + money(g.value) +
       (g.target ? ' / ' + money(g.target) + ' · ' + fmt(pct, 1) + '%' : '') + '</span></div>' + (g.target ? barHtml(pct, pct >= 100 ? 'ok' : '') : '') +
       (need ? '<div class="small muted" style="margin-top:3px">' + need + '</div>' : '') + '</div>';
