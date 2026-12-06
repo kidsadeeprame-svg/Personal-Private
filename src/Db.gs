@@ -170,8 +170,8 @@ function optDate_(s) {
 function monthStr_(v) {
   if (v instanceof Date && !isNaN(v)) return Utilities.formatDate(v, TZ, 'yyyy-MM');
   const s = String(v || '');
-  const m = /^(\d{4})-(\d{2})/.exec(s);
-  return m ? m[1] + '-' + m[2] : '';
+  const m = /^(\d{4})-(\d{1,2})(?!\d)/.exec(s); // รับ "2027-4" ด้วย
+  return m && +m[2] >= 1 && +m[2] <= 12 ? m[1] + '-' + ('0' + m[2]).slice(-2) : '';
 }
 
 /* ---------- รอบเดือน (ตามวันเงินเดือนออก) ----------
