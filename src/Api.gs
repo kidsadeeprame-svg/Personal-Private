@@ -552,6 +552,12 @@ function goalPlanned_(list, funds, now) {
 }
 
 /** แผนออมของรอบ: ยอดจากแผนรายเดือน เทียบกับที่ลงเงินจริง (แยกรายกองถ้าแบ่งแผนออมเป็นรายการย่อยชื่อเดียวกับกอง) */
+/** เงินปันผลที่เก็บเข้ากอง (ออมอัตโนมัติ ไม่ได้กดออมเอง) */
+function isDividendContrib_(c) {
+  const src = String(c.Source);
+  return src === 'dividend' || (src === 'manual' && /^ปันผล/.test(String(c.Note || '')));
+}
+
 function savingsPlan_(month) {
   month = month || cycleMonth_(new Date());
   const plan = buildPlan_([month]);
@@ -559,14 +565,17 @@ function savingsPlan_(month) {
   const parent = rows.find(r => !r.sub);
   const subs = rows.filter(r => r.sub);
   const funds = readTable_('funds').map(f => String(f.Name));
-  const done = {};
+  const done = {}, div = {};
   let doneTotal = 0, withdrawn = 0;
   readTable_('contributions').forEach(c => {
     if (cycleMonth_(c.Date) !== month) return;
     const src = String(c.Source);
     if (src === 'opening' || src === 'transfer' || src === 'adjust') return;
     const cash = contribCash_(c);
-    if (cash > 0) { done[String(c.Fund)] = (done[String(c.Fund)] || 0) + cash; doneTotal += cash; } else withdrawn += -cash;
+    if (cash > 0) {
+      done[String(c.Fund)] = (done[String(c.Fund)] || 0) + cash; doneTotal += cash;
+      if (isDividendContrib_(c)) div[String(c.Fund)] = (div[String(c.Fund)] || 0) + cash;
+    } else withdrawn += -cash;
   });
   const items = [];
   const used = {};
@@ -576,7 +585,8 @@ function savingsPlan_(month) {
     items.push({ name: r.item, fund: fund, plan: round2_(r.cells[0].v), done: round2_(fund ? done[fund] || 0 : 0) });
   });
   Object.keys(done).forEach(n => { if (!used[n]) items.push({ name: n, fund: n, plan: 0, done: round2_(done[n]) }); });
-  items.forEach(i => { i.remaining = round2_(Math.max(0, i.plan - i.done)); });
+  // ต่างกันไม่ถึง 1 บาท (เศษจากอัตราแลกเปลี่ยน) ถือว่าครบ
+  items.forEach(i => { const r = i.plan - i.done; i.remaining = r < 1 ? 0 : round2_(r); i.dividend = round2_(div[i.fund] || 0); });
   const total = parent ? round2_(parent.cells[0].v) : 0;
   // แผนดึงเงินออมมาใช้ของรอบนี้ + ดึงจริงจากกองไหนไปเท่าไร
   const wr = plan.rows.find(r => r.type === PLAN_WITHDRAW_TYPE);
@@ -660,7 +670,7 @@ function apiSaveContribution_(b) {
     return {
       ID: newId_('C'), BatchID: batch, Date: date, Fund: l.fund, Currency: cur,
       AmountFX: cur === 'USD' ? (fx || cents_(thb / rate)) : thb, Rate: rate, AmountTHB: thb,
-      Account: b.account || '', Note: [b.note || '', usdNote].filter(String).join(' '), Source: b.sourceFund ? 'transfer' : 'manual', Units: units, CreatedAt: createdAt,
+      Account: b.account || '', Note: [b.note || '', usdNote].filter(String).join(' '), Source: b.sourceFund ? 'transfer' : (b.source === 'dividend' ? 'dividend' : 'manual'), Units: units, CreatedAt: createdAt,
       CostUSD: usdNote ? cents_(num_(l.amountFX)) : (num_(l.costUSD) || ''),
     };
   });
@@ -724,10 +734,10 @@ function apiReceiveDividend_(d) {
     Currency: divUsd ? 'USD' : '', AmountFX: divUsd ? num_(d.amountUSD) : '', Rate: divUsd ? rate : '',
   });
   if (d.mode === 'reinvest') {
-    apiSaveContribution_({ date: d.date, account: d.account || '', note: 'ปันผลซื้อเพิ่ม ' + f.Name, lines: [{ fund: String(f.Name), amountTHB: thb, nav: num_(d.price), costUSD: foreign ? num_(d.amountUSD) : '' }] });
+    apiSaveContribution_({ date: d.date, account: d.account || '', note: 'ปันผลซื้อเพิ่ม ' + f.Name, source: 'dividend', lines: [{ fund: String(f.Name), amountTHB: thb, nav: num_(d.price), costUSD: foreign ? num_(d.amountUSD) : '' }] });
   } else if (d.mode === 'cash') {
     if (!d.cashFund) throw new Error('กรุณาเลือกกองที่เก็บเงินปันผล');
-    apiSaveContribution_({ date: d.date, account: d.account || '', note: 'ปันผล ' + f.Name, lines: [{ fund: d.cashFund, amountTHB: thb, amountFX: num_(d.amountUSD), rate: rate }] });
+    apiSaveContribution_({ date: d.date, account: d.account || '', note: 'ปันผล ' + f.Name, source: 'dividend', lines: [{ fund: d.cashFund, amountTHB: thb, amountFX: num_(d.amountUSD), rate: rate }] });
   }
   return { amountTHB: thb, category: category };
 }
