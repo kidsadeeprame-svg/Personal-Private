@@ -1296,9 +1296,20 @@ function interestLabel(l) {
   return '<span class="muted">ไม่มี</span>';
 }
 
-function loanModal(l) {
+/** กองเงินสด/USD ที่ดึงมาให้ยืมหรือเก็บเงินคืนได้ (ไม่รวมหุ้น/กองทุน) */
+async function cashFundsForLoan() {
+  if (!S.investFunds) { try { S.investFunds = (await api('invest')).funds; } catch (e) { /* ใช้ข้อมูลพื้นฐาน */ } }
+  return (S.investFunds || S.boot.funds || []).filter(f => f.Active && !isUnitKind(f.Kind));
+}
+function fundOptHtml(funds, sel, none) {
+  return '<option value="">' + none + '</option>' + funds.map(f => '<option value="' + esc(f.Name) + '"' + (f.Name === sel ? ' selected' : '') + '>' + esc(f.Name) +
+    (f.valueTHB !== undefined ? ' (' + (f.Currency === 'USD' ? '$' + fmt(f.valueFX, 2) + ' ≈ ' : '') + money(f.valueTHB) + ')' : '') + '</option>').join('');
+}
+
+async function loanModal(l) {
   const isNew = !l;
-  l = l || { Borrower: '', Date: today(), Principal: '', SourceAccount: '', InterestType: 'none', InterestRate: '', InterestNote: '', DueDate: '', PayAccountNo: '', Bank: '', Note: '', Closed: false };
+  l = l || { Borrower: '', Date: today(), Principal: '', SourceAccount: '', InterestType: 'none', InterestRate: '', InterestNote: '', DueDate: '', PayAccountNo: '', Bank: '', Note: '', Closed: false, SourceFund: '' };
+  const cashFunds = await cashFundsForLoan();
   const borrowers = Array.from(new Set((S.loanNames || []))).map(n => '<option value="' + esc(n) + '">').join('');
   openModal({
     title: isNew ? 'ให้ยืมใหม่' : 'แก้ไข ' + l.LoanID,
@@ -1307,6 +1318,8 @@ function loanModal(l) {
       field('วันที่ยืม', '<input type="date" name="Date" value="' + esc(l.Date) + '">') +
       field('จำนวนเงิน (บาท)', '<input type="number" step="0.01" name="Principal" value="' + esc(l.Principal) + '">') +
       field('เงินมาจาก (บัญชี)', '<input name="SourceAccount" value="' + esc(l.SourceAccount) + '" list="accs"><datalist id="accs">' + accounts().map(a => '<option value="' + esc(a) + '">').join('') + '</datalist>') +
+      field('ดึงเงินจากกองออม', '<select name="SourceFund">' + fundOptHtml(cashFunds, l.SourceFund || '', 'ไม่ดึง (ใช้เงินในบัญชี)') + '</select>', 'full') +
+      '<div class="full muted small" id="loan-fund-info" style="margin-top:-6px"></div>' +
       field('ดอกเบี้ย', '<select name="InterestType">' + opts([{ value: 'none', label: 'ไม่มีดอกเบี้ย' }, { value: 'percent', label: '% ต่อเดือน' }, { value: 'other', label: 'อื่นๆ (เช่น ข้าว)' }], l.InterestType) + '</select>') +
       field('อัตรา % ต่อเดือน', '<input type="number" step="0.01" name="InterestRate" value="' + esc(l.InterestRate) + '">', 'i-rate') +
       field('รายละเอียดดอกเบี้ย', '<input name="InterestNote" value="' + esc(l.InterestNote) + '">', 'i-note') +
@@ -1322,18 +1335,25 @@ function loanModal(l) {
         $('.i-note', root).classList.toggle('hidden', t !== 'other');
       };
       $('select[name=InterestType]', root).addEventListener('change', sync); sync();
+      const info = () => {
+        const fn = $('select[name=SourceFund]', root).value, f = cashFunds.find(x => x.Name === fn), amt = num($('input[name=Principal]', root).value);
+        $('#loan-fund-info', root).innerHTML = !fn ? '' : 'จะบันทึกเป็น "ดึงเงินออก" จากกอง <b>' + esc(fn) + '</b> ' + money(amt) +
+          (f && f.valueTHB !== undefined ? ' → เหลือในกอง ' + money(f.valueTHB - amt + (fn === l.SourceFund ? num(l.Principal) : 0)) : '') + ' · ตอนรับชำระเลือกนำเงินต้นคืนเข้ากองนี้ได้';
+      };
+      root.addEventListener('input', info); root.addEventListener('change', info); info();
     },
     onSubmit: async form => {
       const f = readForm(form);
       await api('saveLoan', Object.assign({ LoanID: l.LoanID }, f, { Principal: num(f.Principal), InterestRate: num(f.InterestRate) }));
-      toast('บันทึกแล้ว'); refresh();
+      toast(f.SourceFund ? 'บันทึกแล้ว · ดึงเงินจากกอง ' + f.SourceFund + ' ' + money(num(f.Principal)) : 'บันทึกแล้ว'); S.investFunds = null; clearApiCache(); refresh();
     },
   });
 }
 
-function paymentModal(l, p) {
+async function paymentModal(l, p) {
   const isNew = !p;
-  p = p || { Date: today(), Interest: l.monthlyInterest || '', Principal: '', Note: '' };
+  p = p || { Date: today(), Interest: l.monthlyInterest || '', Principal: '', Note: '', ToFund: l.SourceFund || '' };
+  const cashFunds = await cashFundsForLoan();
   openModal({
     title: (isNew ? 'รับชำระ' : 'แก้ไขการรับชำระ') + ' · ' + l.Borrower + ' (' + l.LoanID + ')',
     body: '<p class="muted">คงเหลือ ' + money(l.remaining) + (l.InterestType === 'percent' ? ' · ดอกเบี้ย ' + fmt(l.InterestRate) + '%/เดือน ≈ ' + money(l.monthlyInterest) : '') + '</p>' +
@@ -1342,6 +1362,7 @@ function paymentModal(l, p) {
       field('ดอกเบี้ยที่ได้', '<input type="number" step="0.01" name="Interest" value="' + esc(p.Interest) + '">') +
       field('เงินต้นที่ได้คืน', '<input type="number" step="0.01" name="Principal" value="' + esc(p.Principal) + '">') +
       field('หมายเหตุ', '<input name="Note" value="' + esc(cleanNote(p.Note)) + '">', 'full') +
+      field('เงินต้นที่ได้คืน เก็บเข้ากองออม', '<select name="ToFund">' + fundOptHtml(cashFunds, p.ToFund || '', 'ไม่เก็บเข้ากอง (เข้าบัญชีใช้จ่าย)') + '</select>', 'full') +
       '<div class="full muted" id="pay-total"></div></div>',
     onOpen: root => {
       const recalc = () => { const f = readForm(root); $('#pay-total', root).textContent = 'รวมรับ ' + money(num(f.Interest) + num(f.Principal)) + ' · คงเหลือหลังรับ ' + money(Math.max(0, l.remaining + (isNew ? 0 : num(p.Principal)) - num(f.Principal))); };
@@ -1349,8 +1370,8 @@ function paymentModal(l, p) {
     },
     onSubmit: async form => {
       const f = readForm(form);
-      await api('savePayment', { ID: p.ID, LoanID: l.LoanID, Date: f.Date, Interest: num(f.Interest), Principal: num(f.Principal), Note: f.Note });
-      toast('บันทึกแล้ว'); refresh();
+      await api('savePayment', { ID: p.ID, LoanID: l.LoanID, Date: f.Date, Interest: num(f.Interest), Principal: num(f.Principal), Note: f.Note, ToFund: f.ToFund });
+      toast(f.ToFund && num(f.Principal) ? 'บันทึกแล้ว · เงินต้น ' + money(num(f.Principal)) + ' เข้ากอง ' + f.ToFund : 'บันทึกแล้ว'); S.investFunds = null; clearApiCache(); refresh();
     },
   });
 }

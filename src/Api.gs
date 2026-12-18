@@ -892,7 +892,7 @@ function apiWithdraw_(w) {
     amountFX = -costOut;
   }
   const row = {
-    ID: newId_('C'), BatchID: newId_('W'), Date: toDate_(w.date), Fund: String(f.Name), Currency: cur,
+    ID: newId_('C'), BatchID: w.batch || newId_('W'), Date: toDate_(w.date), Fund: String(f.Name), Currency: cur,
     AmountFX: amountFX, Rate: rate, AmountTHB: -costOut, Account: w.account || '', Note: w.note || 'ดึงเงินมาใช้',
     Source: 'withdraw', Units: units, Cash: -thb, Refill: !!w.refill, CreatedAt: new Date(),
   };
@@ -910,7 +910,7 @@ function loansComputed_() {
   const today = fmtDate_(new Date());
   const pays = readTable_('loanPayments').map(p => ({
     ID: String(p.ID), LoanID: String(p.LoanID), Date: fmtDate_(p.Date), Total: num_(p.Total),
-    Interest: num_(p.Interest), Principal: num_(p.Principal), Note: String(p.Note || ''),
+    Interest: num_(p.Interest), Principal: num_(p.Principal), Note: String(p.Note || ''), ToFund: String(p.ToFund || ''),
   }));
   return readTable_('loans').map(l => {
     const id = String(l.LoanID);
@@ -926,7 +926,7 @@ function loansComputed_() {
       LoanID: id, Borrower: String(l.Borrower), Date: fmtDate_(l.Date), Principal: num_(l.Principal),
       SourceAccount: String(l.SourceAccount || ''), InterestType: l.InterestType || 'none', InterestRate: optNum_(l.InterestRate),
       InterestNote: String(l.InterestNote || ''), DueDate: due, PayAccountNo: String(l.PayAccountNo || ''),
-      Bank: String(l.Bank || ''), Note: String(l.Note || ''), Closed: isTrue_(l.Closed),
+      Bank: String(l.Bank || ''), Note: String(l.Note || ''), Closed: isTrue_(l.Closed), SourceFund: String(l.SourceFund || ''),
       paidPrincipal: round2_(paidPrincipal), paidInterest: round2_(paidInterest), remaining: closed ? 0 : remaining,
       monthlyInterest: !closed && l.InterestType === 'percent' ? round2_(remaining * rate / 100) : 0,
       status, payments: ps,
@@ -949,21 +949,41 @@ function apiSaveLoan_(l) {
     Borrower: l.Borrower, Date: optDate_(l.Date), Principal: num_(l.Principal), SourceAccount: l.SourceAccount || '',
     InterestType: l.InterestType || 'none', InterestRate: l.InterestType === 'percent' ? num_(l.InterestRate) : '',
     InterestNote: l.InterestNote || '', DueDate: optDate_(l.DueDate), PayAccountNo: l.PayAccountNo || '',
-    Bank: l.Bank || '', Note: l.Note || '', Closed: !!l.Closed,
+    Bank: l.Bank || '', Note: l.Note || '', Closed: !!l.Closed, SourceFund: l.SourceFund || '',
   };
-  if (l.LoanID && readTable_('loans').some(r => String(r.LoanID) === String(l.LoanID))) {
-    return updateById_('loans', 'LoanID', l.LoanID, row);
+  const exists = l.LoanID && readTable_('loans').some(r => String(r.LoanID) === String(l.LoanID));
+  let id = exists ? String(l.LoanID) : '';
+  if (!id) {
+    const max = readTable_('loans').reduce((m, r) => {
+      const n = parseInt(String(r.LoanID).replace(/\D/g, ''), 10);
+      return isFinite(n) && n > m ? n : m;
+    }, 0);
+    id = 'Dept-' + ('00' + (max + 1)).slice(-3);
   }
-  const max = readTable_('loans').reduce((m, r) => {
-    const n = parseInt(String(r.LoanID).replace(/\D/g, ''), 10);
-    return isFinite(n) && n > m ? n : m;
-  }, 0);
-  row.LoanID = 'Dept-' + ('00' + (max + 1)).slice(-3);
+  // ดึงเงินจากกองออมมาให้ยืม: บันทึกเป็นการดึงเงินออกจากกอง (ผูกกับรหัสการยืม)
+  const batch = 'L-' + id;
+  if (row.SourceFund) {
+    const f = readTable_('funds').find(x => String(x.Name) === String(row.SourceFund));
+    if (!f) throw new Error('ไม่พบกอง ' + row.SourceFund);
+    if (isUnitKind_(fundKind_(f))) throw new Error('ให้ยืมจากกองหุ้น/กองทุนไม่ได้ ให้ขายก่อนแล้วดึงจากกองเงินสด');
+    const v = fundsValuation_().find(x => x.Name === String(f.Name));
+    const back = readTable_('contributions').filter(c => String(c.BatchID) === batch).reduce((s, c) => s - contribCash_(c), 0);
+    if (row.Principal > (v ? v.valueTHB : 0) + back + 0.005) throw new Error('เงินในกอง ' + f.Name + ' ไม่พอ (มี ' + round2_((v ? v.valueTHB : 0) + back).toLocaleString() + ' บาท)');
+  }
+  deleteWhere_('contributions', r => String(r.BatchID) === batch);
+  if (row.SourceFund) {
+    apiWithdraw_({ fund: row.SourceFund, date: fmtDate_(row.Date || new Date()), amountTHB: row.Principal, account: row.SourceAccount,
+      note: 'ให้ ' + l.Borrower + ' ยืม (' + id + ')', refill: false, batch: batch });
+  }
+  if (exists) return updateById_('loans', 'LoanID', id, row);
+  row.LoanID = id;
   appendRows_('loans', [row]);
   return row;
 }
 
 function apiDeleteLoan_(id) {
+  const pids = readTable_('loanPayments').filter(r => String(r.LoanID) === String(id)).map(r => 'LP-' + r.ID);
+  deleteWhere_('contributions', r => String(r.BatchID) === 'L-' + id || pids.indexOf(String(r.BatchID)) >= 0);
   deleteWhere_('loanPayments', r => String(r.LoanID) === String(id));
   return deleteWhere_('loans', r => String(r.LoanID) === String(id));
 }
@@ -972,14 +992,23 @@ function apiSavePayment_(p) {
   if (!p.LoanID) throw new Error('ไม่พบรหัสการกู้');
   const interest = num_(p.Interest), principal = num_(p.Principal);
   if (!interest && !principal) throw new Error('กรุณาใส่ดอกเบี้ยหรือเงินต้น');
-  const row = { LoanID: p.LoanID, Date: toDate_(p.Date), Interest: interest, Principal: principal, Total: interest + principal, Note: p.Note || '' };
+  const row = { LoanID: p.LoanID, Date: toDate_(p.Date), Interest: interest, Principal: principal, Total: interest + principal, Note: p.Note || '', ToFund: p.ToFund || '' };
+  const id = p.ID || newId_('P');
+  // เงินต้นที่ได้คืน → เก็บกลับเข้ากองออม (ถ้าเลือก)
+  deleteWhere_('contributions', r => String(r.BatchID) === 'LP-' + id);
+  if (row.ToFund && principal > 0) {
+    const loan = readTable_('loans').find(r => String(r.LoanID) === String(p.LoanID)) || {};
+    apiSaveContribution_({ BatchID: 'LP-' + id, date: fmtDate_(row.Date), account: '', note: 'รับคืนจาก ' + (loan.Borrower || '') + ' (' + p.LoanID + ')',
+      lines: [{ fund: row.ToFund, amountTHB: principal, rate: usdRate_() }] });
+  }
   if (p.ID) return updateById_('loanPayments', 'ID', p.ID, row);
-  row.ID = newId_('P');
+  row.ID = id;
   appendRows_('loanPayments', [row]);
   return row;
 }
 
 function apiDeletePayment_(id) {
+  deleteWhere_('contributions', r => String(r.BatchID) === 'LP-' + id);
   return deleteWhere_('loanPayments', r => String(r.ID) === String(id));
 }
 
