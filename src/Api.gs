@@ -992,19 +992,33 @@ function apiSavePayment_(p) {
   if (!p.LoanID) throw new Error('ไม่พบรหัสการกู้');
   const interest = num_(p.Interest), principal = num_(p.Principal);
   if (!interest && !principal) throw new Error('กรุณาใส่ดอกเบี้ยหรือเงินต้น');
-  const row = { LoanID: p.LoanID, Date: toDate_(p.Date), Interest: interest, Principal: principal, Total: interest + principal, Note: p.Note || '', ToFund: p.ToFund || '' };
+  // เงินที่ได้รับ แบ่งเข้ากองออมได้หลายกอง: [{fund, amount}] · เก็บเป็น "กองA:500|กองB:850"
+  const split = parsePaySplit_(p.ToFunds !== undefined ? p.ToFunds : p.ToFund, principal)
+    .map(x => ({ fund: String(x.fund || ''), amount: round2_(num_(x.amount)) })).filter(x => x.fund && x.amount > 0);
+  const inFunds = round2_(split.reduce((s, x) => s + x.amount, 0));
+  if (inFunds > interest + principal + 0.005) throw new Error('ยอดที่แบ่งเข้ากอง (' + inFunds.toLocaleString() + ') มากกว่ายอดที่ได้รับ (' + (interest + principal).toLocaleString() + ')');
+  const row = { LoanID: p.LoanID, Date: toDate_(p.Date), Interest: interest, Principal: principal, Total: interest + principal, Note: p.Note || '',
+    ToFund: split.map(x => x.fund + ':' + x.amount).join('|') };
   const id = p.ID || newId_('P');
-  // เงินต้นที่ได้คืน → เก็บกลับเข้ากองออม (ถ้าเลือก)
   deleteWhere_('contributions', r => String(r.BatchID) === 'LP-' + id);
-  if (row.ToFund && principal > 0) {
+  if (split.length) {
     const loan = readTable_('loans').find(r => String(r.LoanID) === String(p.LoanID)) || {};
     apiSaveContribution_({ BatchID: 'LP-' + id, date: fmtDate_(row.Date), account: '', note: 'รับคืนจาก ' + (loan.Borrower || '') + ' (' + p.LoanID + ')',
-      lines: [{ fund: row.ToFund, amountTHB: principal, rate: usdRate_() }] });
+      lines: split.map(x => ({ fund: x.fund, amountTHB: x.amount, rate: usdRate_() })) });
   }
   if (p.ID) return updateById_('loanPayments', 'ID', p.ID, row);
   row.ID = id;
   appendRows_('loanPayments', [row]);
   return row;
+}
+
+/** "กองA:500|กองB:850" หรือ array → [{fund, amount}] · แบบเก่า (ชื่อกองอย่างเดียว) = เงินต้นทั้งหมด */
+function parsePaySplit_(v, principal) {
+  if (Array.isArray(v)) return v;
+  const s = String(v || '').trim();
+  if (!s) return [];
+  if (s.indexOf(':') < 0) return [{ fund: s, amount: principal }];
+  return s.split('|').map(x => { const i = x.lastIndexOf(':'); return { fund: x.slice(0, i), amount: num_(x.slice(i + 1)) }; });
 }
 
 function apiDeletePayment_(id) {

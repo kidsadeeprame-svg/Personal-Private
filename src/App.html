@@ -1354,6 +1354,14 @@ async function paymentModal(l, p) {
   const isNew = !p;
   p = p || { Date: today(), Interest: l.monthlyInterest || '', Principal: '', Note: '', ToFund: l.SourceFund || '' };
   const cashFunds = await cashFundsForLoan();
+  // การแบ่งเข้ากอง: "กองA:500|กองB:850" (แบบเก่า = ชื่อกอง → เงินต้นทั้งหมด)
+  const tf = String(p.ToFund || '');
+  let split = !tf ? [] : tf.indexOf(':') < 0 ? [{ fund: tf, amount: '', auto: true }]
+    : tf.split('|').map(x => { const i = x.lastIndexOf(':'); return { fund: x.slice(0, i), amount: x.slice(i + 1) }; });
+  if (!isNew && tf && tf.indexOf(':') < 0) split[0] = { fund: tf, amount: p.Principal };
+  const splitRow = s => '<tr class="ps-row"><td><select class="ps-fund">' + fundOptHtml(cashFunds, s.fund, '— เลือกกอง —') + '</select></td>' +
+    '<td><input type="number" step="0.01" class="ps-amt" value="' + esc(s.amount) + '"' + (s.auto ? ' data-auto="1"' : '') + ' placeholder="0" style="text-align:right"></td>' +
+    '<td><button type="button" class="icon-btn ps-del" title="ลบ">✕</button></td></tr>';
   openModal({
     title: (isNew ? 'รับชำระ' : 'แก้ไขการรับชำระ') + ' · ' + l.Borrower + ' (' + l.LoanID + ')',
     body: '<p class="muted">คงเหลือ ' + money(l.remaining) + (l.InterestType === 'percent' ? ' · ดอกเบี้ย ' + fmt(l.InterestRate) + '%/เดือน ≈ ' + money(l.monthlyInterest) : '') + '</p>' +
@@ -1362,16 +1370,47 @@ async function paymentModal(l, p) {
       field('ดอกเบี้ยที่ได้', '<input type="number" step="0.01" name="Interest" value="' + esc(p.Interest) + '">') +
       field('เงินต้นที่ได้คืน', '<input type="number" step="0.01" name="Principal" value="' + esc(p.Principal) + '">') +
       field('หมายเหตุ', '<input name="Note" value="' + esc(cleanNote(p.Note)) + '">', 'full') +
-      field('เงินต้นที่ได้คืน เก็บเข้ากองออม', '<select name="ToFund">' + fundOptHtml(cashFunds, p.ToFund || '', 'ไม่เก็บเข้ากอง (เข้าบัญชีใช้จ่าย)') + '</select>', 'full') +
+      '<div class="full"><span class="small">แบ่งเงินที่ได้รับเข้ากองออม (ไม่ใส่ = เข้าบัญชีใช้จ่ายทั้งหมด)</span>' +
+        '<table class="data" style="margin-top:4px"><tbody id="ps-body">' + split.map(splitRow).join('') + '</tbody></table>' +
+        '<button type="button" class="btn sm" id="ps-add" style="margin-top:6px">+ เพิ่มกอง</button> <button type="button" class="btn sm ghost" id="ps-rest">ใส่ยอดที่เหลือ</button></div>' +
       '<div class="full muted" id="pay-total"></div></div>',
     onOpen: root => {
-      const recalc = () => { const f = readForm(root); $('#pay-total', root).textContent = 'รวมรับ ' + money(num(f.Interest) + num(f.Principal)) + ' · คงเหลือหลังรับ ' + money(Math.max(0, l.remaining + (isNew ? 0 : num(p.Principal)) - num(f.Principal))); };
-      root.addEventListener('input', recalc); recalc();
+      const body = $('#ps-body', root);
+      const rows = () => $$('.ps-row', root);
+      const recalc = e => {
+        const f = readForm(root), total = num(f.Interest) + num(f.Principal);
+        if (e && e.target && e.target.classList.contains('ps-amt')) delete e.target.dataset.auto;
+        rows().forEach(tr => { const a = $('.ps-amt', tr); if (a.dataset.auto) a.value = num(f.Principal) || ''; });
+        const inFunds = rows().reduce((s, tr) => s + ($('.ps-fund', tr).value ? num($('.ps-amt', tr).value) : 0), 0);
+        const rest = total - inFunds;
+        $('#pay-total', root).innerHTML = 'รวมรับ ' + money(total) + (inFunds ? ' · เข้ากอง ' + money(inFunds) + ' · เข้าบัญชีใช้จ่าย <b class="' + (rest < -0.005 ? 'expense' : '') + '">' + money(rest) + '</b>' : '') +
+          ' · คงเหลือหลังรับ ' + money(Math.max(0, l.remaining + (isNew ? 0 : num(p.Principal)) - num(f.Principal)));
+      };
+      const bindRow = tr => $('.ps-del', tr).addEventListener('click', () => { tr.remove(); recalc(); });
+      rows().forEach(bindRow);
+      $('#ps-add', root).addEventListener('click', () => {
+        const used = rows().map(tr => $('.ps-fund', tr).value);
+        const next = cashFunds.find(x => used.indexOf(x.Name) < 0);
+        body.insertAdjacentHTML('beforeend', splitRow({ fund: next ? next.Name : '', amount: '' }));
+        bindRow(rows()[rows().length - 1]); recalc();
+      });
+      $('#ps-rest', root).addEventListener('click', () => {
+        const f = readForm(root), total = num(f.Interest) + num(f.Principal);
+        const target = rows().find(tr => !num($('.ps-amt', tr).value)) || rows()[rows().length - 1];
+        if (!target) return;
+        const others = rows().filter(tr => tr !== target).reduce((s, tr) => s + num($('.ps-amt', tr).value), 0);
+        const a = $('.ps-amt', target); delete a.dataset.auto; a.value = Math.max(0, Math.round((total - others) * 100) / 100); recalc();
+      });
+      root.addEventListener('input', recalc); root.addEventListener('change', recalc); recalc();
     },
     onSubmit: async form => {
       const f = readForm(form);
-      await api('savePayment', { ID: p.ID, LoanID: l.LoanID, Date: f.Date, Interest: num(f.Interest), Principal: num(f.Principal), Note: f.Note, ToFund: f.ToFund });
-      toast(f.ToFund && num(f.Principal) ? 'บันทึกแล้ว · เงินต้น ' + money(num(f.Principal)) + ' เข้ากอง ' + f.ToFund : 'บันทึกแล้ว'); S.investFunds = null; clearApiCache(); refresh();
+      const toFunds = $$('.ps-row', form).map(tr => ({ fund: $('.ps-fund', tr).value, amount: num($('.ps-amt', tr).value) })).filter(x => x.fund && x.amount > 0);
+      const total = num(f.Interest) + num(f.Principal), inFunds = toFunds.reduce((s, x) => s + x.amount, 0);
+      if (inFunds > total + 0.005) throw new Error('ยอดที่แบ่งเข้ากองมากกว่ายอดที่ได้รับ');
+      await api('savePayment', { ID: p.ID, LoanID: l.LoanID, Date: f.Date, Interest: num(f.Interest), Principal: num(f.Principal), Note: f.Note, ToFunds: toFunds });
+      toast(toFunds.length ? 'บันทึกแล้ว · ' + toFunds.map(x => x.fund + ' ' + money(x.amount)).join(', ') + (total - inFunds > 0.005 ? ' · เข้าบัญชี ' + money(total - inFunds) : '') : 'บันทึกแล้ว');
+      S.investFunds = null; clearApiCache(); refresh();
     },
   });
 }
