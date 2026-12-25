@@ -1359,6 +1359,7 @@ async function paymentModal(l, p) {
   let split = !tf ? [] : tf.indexOf(':') < 0 ? [{ fund: tf, amount: '', auto: true }]
     : tf.split('|').map(x => { const i = x.lastIndexOf(':'); return { fund: x.slice(0, i), amount: x.slice(i + 1) }; });
   if (!isNew && tf && tf.indexOf(':') < 0) split[0] = { fund: tf, amount: p.Principal };
+  if (isNew && !split.length) split = [{ fund: '', amount: '', auto: true }]; // ให้เห็นช่องเลือกกองตั้งแต่เปิดฟอร์ม
   const splitRow = s => '<tr class="ps-row"><td><select class="ps-fund">' + fundOptHtml(cashFunds, s.fund, '— เลือกกอง —') + '</select></td>' +
     '<td><input type="number" step="0.01" class="ps-amt" value="' + esc(s.amount) + '"' + (s.auto ? ' data-auto="1"' : '') + ' placeholder="0" style="text-align:right"></td>' +
     '<td><button type="button" class="icon-btn ps-del" title="ลบ">✕</button></td></tr>';
@@ -1409,7 +1410,7 @@ async function paymentModal(l, p) {
       const total = num(f.Interest) + num(f.Principal), inFunds = toFunds.reduce((s, x) => s + x.amount, 0);
       if (inFunds > total + 0.005) throw new Error('ยอดที่แบ่งเข้ากองมากกว่ายอดที่ได้รับ');
       await api('savePayment', { ID: p.ID, LoanID: l.LoanID, Date: f.Date, Interest: num(f.Interest), Principal: num(f.Principal), Note: f.Note, ToFunds: toFunds });
-      toast(toFunds.length ? 'บันทึกแล้ว · ' + toFunds.map(x => x.fund + ' ' + money(x.amount)).join(', ') + (total - inFunds > 0.005 ? ' · เข้าบัญชี ' + money(total - inFunds) : '') : 'บันทึกแล้ว');
+      toast(toFunds.length ? 'บันทึกแล้ว · ' + toFunds.map(x => x.fund + ' ' + money(x.amount)).join(', ') + (total - inFunds > 0.005 ? ' · เข้าบัญชี ' + money(total - inFunds) : '') : 'บันทึกแล้ว · เข้าบัญชีใช้จ่ายทั้งหมด (ไม่ได้เข้ากองออม)');
       S.investFunds = null; clearApiCache(); refresh();
     },
   });
