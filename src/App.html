@@ -33,6 +33,8 @@ function cycleRangeLabel(m) {
   const prev = new Date(y, mo - 2, 1);
   return s + ' ' + TH_MONTHS[prev.getMonth()] + ' – ' + (s - 1) + ' ' + TH_MONTHS[mo - 1];
 }
+/** รอบเดือนของวันที่ "yyyy-mm-dd" (วันที่ ≥ วันเริ่มรอบ นับเป็นรอบเดือนถัดไป) */
+function cycleOfDate(d) { const s = (S.boot && S.boot.cycleStart) || 1, m = d.slice(0, 7); return s > 1 && +d.slice(8, 10) >= s ? addMonthStr(m, 1) : m; }
 const addMonthStr = (m, d) => { const x = new Date(+m.slice(0, 4), +m.slice(5, 7) - 1 + d, 1); return x.getFullYear() + '-' + ('0' + (x.getMonth() + 1)).slice(-2); };
 const thisMonthLocal = () => { const d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2); };
 const thisYear = () => +S.boot.today.slice(0, 4);
@@ -796,7 +798,7 @@ PAGES.invest = async token => {
         '</td><td>' + esc(b[0].Account) + '</td><td>' + (tf ? '<span class="badge info">ย้ายระหว่างกอง</span> ' : '') + (adj ? '<span class="badge">ปรับยอด</span> ' : '') + (wd ? '<span class="badge warn">ดึงออกมาใช้</span>' + (b[0].Refill ? ' <span class="badge">ต้องเติมคืน</span>' : '') + ' ' : '') + esc(b[0].Note) +
         (b[0].Source.indexOf('import') === 0 ? ' <span class="badge">นำเข้า</span>' : '') + (b[0].Source === 'opening' ? ' <span class="badge info">ยอดตั้งต้น</span>' : '') +
         '</td><td class="num ' + (wd ? 'expense' : 'saving') + '">' + (wd ? '−' : '') + money(Math.abs(total)) +
-        '</td><td style="white-space:nowrap">' + (wd || tf || adj ? '' : '<button class="icon-btn" data-bedit="' + esc(b[0].BatchID) + '">✏️</button>') +
+        '</td><td style="white-space:nowrap">' + (wd || tf || adj ? (/^LP?-/.test(b[0].BatchID) ? '' : '<button class="icon-btn" data-binfo="' + esc(b[0].BatchID) + '" title="แก้วันที่/หมายเหตุ">✏️</button>') : '<button class="icon-btn" data-bedit="' + esc(b[0].BatchID) + '">✏️</button>') +
         '<button class="icon-btn" data-bdel="' + esc(b[0].BatchID) + '">🗑</button></td></tr>';
     }).join('')
       : '<tr><td colspan="6" class="empty">ยังไม่มีการลงเงิน</td></tr>') + '</tbody></table></div></div>';
@@ -816,6 +818,7 @@ PAGES.invest = async token => {
   $$('[data-go]').forEach(a => a.addEventListener('click', () => go(a.dataset.go)));
   $('#inv-snap').addEventListener('click', () => snapshotModal(d));
   $$('[data-bedit]').forEach(b => b.addEventListener('click', () => contributionModal(batches[b.dataset.bedit])));
+  $$('[data-binfo]').forEach(b => b.addEventListener('click', () => batchInfoModal(batches[b.dataset.binfo])));
   $$('[data-bdel]').forEach(b => b.addEventListener('click', () => confirmAction('ลบการลงเงินครั้งนี้ทั้งหมด?', async () => {
     await api('deleteContributionBatch', b.dataset.bdel); toast('ลบแล้ว'); refresh();
   })));
@@ -1412,6 +1415,27 @@ async function paymentModal(l, p) {
       await api('savePayment', { ID: p.ID, LoanID: l.LoanID, Date: f.Date, Interest: num(f.Interest), Principal: num(f.Principal), Note: f.Note, ToFunds: toFunds });
       toast(toFunds.length ? 'บันทึกแล้ว · ' + toFunds.map(x => x.fund + ' ' + money(x.amount)).join(', ') + (total - inFunds > 0.005 ? ' · เข้าบัญชี ' + money(total - inFunds) : '') : 'บันทึกแล้ว · เข้าบัญชีใช้จ่ายทั้งหมด (ไม่ได้เข้ากองออม)');
       S.investFunds = null; clearApiCache(); refresh();
+    },
+  });
+}
+
+function batchInfoModal(b) {
+  const c = b[0], wd = c.Source === 'withdraw';
+  openModal({
+    title: 'แก้ไข' + (wd ? 'การดึงเงิน' : c.Source === 'transfer' ? 'การย้ายเงิน' : 'การปรับยอด'),
+    body: '<p class="muted">' + b.map(x => esc(x.Fund) + ' ' + money(Math.abs(x.Cash))).join(' · ') + ' (จำนวนเงินแก้ไม่ได้ ถ้าต้องการเปลี่ยนให้ลบแล้วบันทึกใหม่)</p><div class="form-grid">' +
+      field('วันที่', '<input type="date" name="date" value="' + esc(c.Date) + '">') + '<div></div>' +
+      field('หมายเหตุ', '<input name="note" value="' + esc(c.Note) + '">', 'full') +
+      (wd ? '<label class="full"><input type="checkbox" name="refill"' + (c.Refill ? ' checked' : '') + '> ต้องเติมคืน</label>' : '') +
+      '<div class="full muted small" id="bi-cycle"></div></div>',
+    onOpen: root => {
+      const upd = () => { const d = readForm(root).date; $('#bi-cycle', root).textContent = d ? 'นับเข้ารอบ ' + monthLabel(cycleOfDate(d)) : ''; };
+      root.addEventListener('input', upd); upd();
+    },
+    onSubmit: async form => {
+      const f = readForm(form);
+      await api('editBatchInfo', { batch: c.BatchID, date: f.date, note: f.note, refill: wd ? !!$('[name=refill]', form).checked : undefined });
+      toast('บันทึกแล้ว'); S.investFunds = null; clearApiCache(); refresh();
     },
   });
 }

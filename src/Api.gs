@@ -42,6 +42,7 @@ const API_ = {
   resetInvest: apiResetInvest_,
   adjustHolding: apiAdjustHolding_,
   withdraw: apiWithdraw_,
+  editBatchInfo: apiEditBatchInfo_,
   quote: apiQuote_,
   receiveDividend: apiReceiveDividend_,
   loans: apiLoans_,
@@ -76,7 +77,7 @@ const API_ = {
 };
 
 const WRITE_APIS_ = ['saveTransaction', 'deleteTransaction', 'saveRecurring', 'deleteRecurring', 'postRecurring',
-  'saveContribution', 'deleteContributionBatch', 'saveSnapshots', 'deleteSnapshot', 'resetInvest', 'adjustHolding', 'withdraw', 'receiveDividend', 'saveLoan', 'deleteLoan',
+  'saveContribution', 'deleteContributionBatch', 'saveSnapshots', 'deleteSnapshot', 'resetInvest', 'adjustHolding', 'withdraw', 'editBatchInfo', 'receiveDividend', 'saveLoan', 'deleteLoan',
   'savePayment', 'deletePayment', 'saveTax', 'saveVisit', 'deleteVisit', 'saveTable',
   'savePlanCell', 'resetPlanMonth', 'copyPlanMonth', 'saveInstallment', 'deleteInstallment', 'postInstallments',
   'savePlanItem', 'deletePlanItem'];
@@ -902,6 +903,23 @@ function apiWithdraw_(w) {
     Source: 'withdraw', Units: units, Cash: -thb, Refill: !!w.refill, CreatedAt: new Date(),
   };
   appendRows_('contributions', [row]);
+  return true;
+}
+
+/** แก้วันที่/หมายเหตุ/ต้องเติมคืน ของรายการดึงเงิน ย้ายเงิน หรือปรับยอด (จำนวนเงินแก้ไม่ได้): {batch, date, note, refill} */
+function apiEditBatchInfo_(b) {
+  const batch = String(b.batch || '');
+  if (/^LP?-/.test(batch)) throw new Error('รายการนี้มาจากเงินให้ยืม ให้แก้ที่หน้าเงินให้ยืม');
+  const rows = readTable_('contributions').filter(r => String(r.BatchID) === batch);
+  if (!rows.length) throw new Error('ไม่พบรายการ');
+  if (!b.date) throw new Error('กรุณาใส่วันที่');
+  const isWd = String(rows[0].Source) === 'withdraw';
+  rows.forEach(r => {
+    const patch = { Date: toDate_(b.date) };
+    if (b.note !== undefined) patch.Note = b.note;
+    if (isWd && b.refill !== undefined) patch.Refill = !!b.refill;
+    updateById_('contributions', 'ID', r.ID, patch);
+  });
   return true;
 }
 
