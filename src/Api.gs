@@ -206,7 +206,7 @@ function aggregateByMonth_() {
   });
   readTable_('contributions').forEach(c => {
     const m = cycleMonth_(c.Date);
-    if (!m || String(c.Source) === 'opening' || String(c.Source) === 'transfer' || String(c.Source) === 'adjust') return; // ยอดตั้งต้น/ย้ายระหว่างกอง ไม่ใช่เงินออมใหม่
+    if (!m || String(c.Source) === 'opening' || String(c.Source) === 'transfer' || String(c.Source) === 'adjust' || isLoanContrib_(c)) return; // ยอดตั้งต้น/ย้ายระหว่างกอง ไม่ใช่เงินออมใหม่
     const a = get(m), cash = contribCash_(c);
     a.saving += cash;                       // เงินออมสุทธิ = ลงเงิน − ดึงออก
     if (cash >= 0) a.deposit += cash; else a.withdraw += -cash;
@@ -558,6 +558,11 @@ function isDividendContrib_(c) {
   return src === 'dividend' || (src === 'manual' && /^ปันผล/.test(String(c.Note || '')));
 }
 
+/** รายการกองที่เกิดจากเงินให้ยืม (L-) หรือรับคืนเงินต้น (LP-) — ย้ายเงินกับลูกหนี้ ไม่นับเป็นออม/ดึงใช้ */
+function isLoanContrib_(c) {
+  return /^LP?-/.test(String(c.BatchID || ''));
+}
+
 function savingsPlan_(month) {
   month = month || cycleMonth_(new Date());
   const plan = buildPlan_([month]);
@@ -570,7 +575,7 @@ function savingsPlan_(month) {
   readTable_('contributions').forEach(c => {
     if (cycleMonth_(c.Date) !== month) return;
     const src = String(c.Source);
-    if (src === 'opening' || src === 'transfer' || src === 'adjust') return;
+    if (src === 'opening' || src === 'transfer' || src === 'adjust' || isLoanContrib_(c)) return; // เงินให้ยืม/รับคืน ไม่ใช่การออม
     const cash = contribCash_(c);
     if (cash > 0) {
       done[String(c.Fund)] = (done[String(c.Fund)] || 0) + cash; doneTotal += cash;
@@ -593,7 +598,7 @@ function savingsPlan_(month) {
   const wc = wr ? wr.cells[0] : { v: 0, fund: '' };
   const withdrawnBy = {};
   readTable_('contributions').forEach(c => {
-    if (cycleMonth_(c.Date) !== month || String(c.Source) !== 'withdraw') return;
+    if (cycleMonth_(c.Date) !== month || String(c.Source) !== 'withdraw' || isLoanContrib_(c)) return;
     withdrawnBy[String(c.Fund)] = round2_((withdrawnBy[String(c.Fund)] || 0) - contribCash_(c));
   });
   return { month: month, plan: total, done: round2_(doneTotal), withdrawn: round2_(withdrawn), remaining: round2_(Math.max(0, total - doneTotal)), items: items, split: subs.length > 0,
